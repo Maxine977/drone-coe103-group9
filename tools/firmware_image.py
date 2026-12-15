@@ -24,7 +24,7 @@ VECTORS=('__initial_sp','Reset_Handler','NMI_Handler','HardFault_Handler','MemMa
 ACTIVE_IRQS=('TIM1_UP_IRQHandler','USART1_IRQHandler','DMA1_Channel4_IRQHandler')
 
 
-def verify_image(binary: bytes,map_text: str,startup_text: str):
+def verify_image(binary: bytes,map_text: str,startup_text: str, active_irqs=ACTIVE_IRQS):
     if not len(VECTORS)*4<=len(binary)<=CODE_LIMIT-FLASH_BASE:
         raise ValueError('BIN is truncated or reaches the reserved parameter journal')
     table=re.search(r'^__Vectors\s+DCD\b.*?^__Vectors_End\s*$',startup_text,re.M|re.S)
@@ -46,7 +46,7 @@ def verify_image(binary: bytes,map_text: str,startup_text: str):
         if address&1==0 or not FLASH_BASE<=(address&~1)<FLASH_BASE+len(binary):
             raise ValueError('Handler is outside the Thumb image: '+name)
         if symbols[name][1]!='Thumb Code':raise ValueError('Handler is not code: '+name)
-        if name in ACTIVE_IRQS:
+        if name in active_irqs:
             if symbols[name][2]<=2 or 'startup_stm32f10x_md' in symbols[name][3]:
                 raise ValueError('Active IRQ resolved to the weak startup stub: '+name)
             handlers[name]=dict(slot=index,address=hex(address),code_bytes=symbols[name][2])
@@ -55,6 +55,6 @@ def verify_image(binary: bytes,map_text: str,startup_text: str):
         verified_from='binary_startup_and_linker_map',hardware_tested=False)
 
 
-def verify_files(binary: Path,map_path: Path,startup: Path):
+def verify_files(binary: Path,map_path: Path,startup: Path, active_irqs=ACTIVE_IRQS):
     return verify_image(binary.read_bytes(),map_path.read_text(encoding='utf-8',errors='replace'),
-                        startup.read_text(encoding='utf-8'))
+                        startup.read_text(encoding='utf-8'),active_irqs)

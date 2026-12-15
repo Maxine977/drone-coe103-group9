@@ -11,7 +11,7 @@ import secrets
 import struct
 import threading
 import time
-from .protocol import (Frame, StreamDecoder, REQUEST, RESULT, TELEMETRY, HELLO, POLL,
+from .protocol import (Frame, radio_frame, StreamDecoder, REQUEST, RESULT, TELEMETRY, HELLO, POLL,
     COMMAND, PARAM_READ, PARAM_WRITE, PLAN_BEGIN, PLAN_POINT, PLAN_COMMIT,
     EXTERNAL_POSITION, TIME_SYNC, PLAN_READ, OPERATION_STATUS, STREAM, SUBSCRIBE)
 from .mission import Mission, quantize
@@ -22,7 +22,7 @@ class Result(IntEnum):
     DENIED=7; INCOMPLETE=8; QUEUED=9; IO_ERROR=10
 
 class Command(IntEnum):
-    STOP=0; ARM=1; START=2; CANCEL=3; LAND=4; SAVE=5; APPLY=6; DISCARD=7
+    STOP=0; ARM=1; START=2; CANCEL=3; LAND=4; SAVE=5; APPLY=6; DISCARD=7; ZERO_IMU=8
 
 class Rejected(RuntimeError):
     def __init__(self, frame):
@@ -42,10 +42,11 @@ class Client:
         self.transport = transport; self.session = session if session is not None else secrets.randbelow(65535)+1
         if not 1<=self.session<=65535 or not .001<=timeout<=5 or not 1<=attempts<=10: raise ValueError('Invalid client options')
         self.timeout=timeout; self.attempts=attempts; self.clock=clock; self.logger=logger
-        self.decoder=StreamDecoder(); self.lock=threading.RLock()
+        self.decoder=StreamDecoder(radio=getattr(transport,"radio",False)); self.lock=threading.RLock()
         self.query_seq=0; self.mutation_seq=0; self.external_seq=0
         self.offset=0.; self.synced_at=None; self.clock_rtt_ms=None
         self.owner=False; self.pending=None; self.async_sequence=None
+        self.zero_result=None; self.zero_sequence=None
         self.cancel_event=cancel_event
         self.capabilities=0; self.on_sample=None; self.stream_sequence=None
         self.stream_frames=0; self.stream_lost=0; self.stream_duplicates=0
@@ -114,7 +115,7 @@ class Client:
             if self.cancel_event and self.cancel_event.is_set(): raise RuntimeError('Operation interrupted by STOP request')
             if attempt: self.retries+=1
             # Timestamp and sequence stay unchanged even across timeout retries.
-            self._log('tx',data); self.sent+=1; self.transport.write(data)
+            self._log('tx',radio_frame(data) if self.decoder.radio else data); self.sent+=1; self.transport.write(data)
             deadline=time.monotonic()+self.timeout
             while time.monotonic()<deadline:
                 if self.cancel_event and self.cancel_event.is_set(): raise RuntimeError('Operation interrupted by STOP request')
@@ -182,10 +183,15 @@ class Client:
                 raise RuntimeError('Resolve the outstanding operation before another mutation')
             self._clock_ready()
             q=Frame(REQUEST,type_,self._next('mutation'),self.aircraft_time(),self.session,payload)
+            if type_==COMMAND and payload==bytes([Command.ZERO_IMU]):
+                self.zero_sequence=q.sequence
+                self.zero_result='UNKNOWN'
             self.pending=q
             # On I/O error or timeout leave the exact request available for retry.
             r=self._exchange(q)
             self.pending=None
+            if q.sequence==self.zero_sequence and type_==COMMAND and payload==bytes([Command.ZERO_IMU]):
+                self.zero_result=Result(r.payload[0]).name
             self._check(r,(Result.OK,Result.QUEUED))
             if r.payload[0]==Result.QUEUED: self.async_sequence=q.sequence
             return r
@@ -193,7 +199,10 @@ class Client:
     def retry_pending(self):
         with self.lock:
             if self.pending is None: raise RuntimeError('No unresolved request')
-            r=self._exchange(self.pending); self.pending=None
+            req=self.pending
+            r=self._exchange(req); self.pending=None
+            if req.type==COMMAND and req.payload==bytes([Command.ZERO_IMU]):
+                self.zero_result=Result(r.payload[0]).name
             self._check(r,(Result.OK,Result.QUEUED))
             if r.payload[0]==Result.QUEUED: self.async_sequence=r.sequence
             return r
@@ -204,6 +213,8 @@ class Client:
             sequence=self.async_sequence
             r=self.query(OPERATION_STATUS,struct.pack('<H',sequence))
             if len(r.payload)!=3 or struct.unpack_from('<H',r.payload,1)[0]!=sequence: raise ValueError('Malformed operation status')
+            if sequence==self.zero_sequence and self.zero_result=='QUEUED':
+                self.zero_result=Result(r.payload[0]).name
             if r.payload[0]!=Result.QUEUED: self.async_sequence=None
             self._check(r,(Result.OK,Result.QUEUED))
             return Result(r.payload[0])
@@ -292,7 +303,7 @@ class Client:
     def reconnect(self, transport):
         with self.lock:
             self.stream_sequence=self.stream_received=self.stream_config=None
-            old=self.transport; self.transport=transport; self.decoder=StreamDecoder(); self.synced_at=None
+            old=self.transport; self.transport=transport; self.decoder=StreamDecoder(radio=getattr(transport,"radio",False)); self.synced_at=None
             try: old.close()
             except OSError: pass # already detached; the replacement remains owned
             # Preserve session, ordering and pending operation. No automatic start/retry.

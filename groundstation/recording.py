@@ -222,13 +222,13 @@ def _rows(path):
 
 def timeline(path: Path):
     """Decode one connection, keeping partial frames across file boundaries."""
-    decoder=StreamDecoder(); mission=None
+    decoder=StreamDecoder(radio=None); mission=None
     for when,simulation,row in _rows(path):
         if 'event' in row:
             event=row['event']
             if event=='mission': mission=row['result']
             if event=='transport_reset':
-                decoder=StreamDecoder()
+                decoder=StreamDecoder(radio=None)
                 mission=None
             yield dict(received_s=when,simulation=simulation,event=event,result=row['result'])
         elif row['direction']=='rx':

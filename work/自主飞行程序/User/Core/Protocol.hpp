@@ -73,7 +73,8 @@ enum CommandId {
     Land = 4,
     SaveParameters = 5,
     ApplyParameters = 6,
-    DiscardParameters = 7
+    DiscardParameters = 7,
+    ZeroImu = 8
 };
 
 struct Frame {

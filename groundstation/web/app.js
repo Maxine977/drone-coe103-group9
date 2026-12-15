@@ -103,6 +103,17 @@ function render(){
   const mode=state.mode==='simulation'?'离线仿真':state.mode==='live'?'实机':state.mode==='replay'?'记录回放':'未连接';
   $('connection-state').textContent=mode+(state.connected?(fresh('status')?' · 已连接':' · 数据过期'):'');$('mode-label').textContent=mode;
   $('stop').disabled=!state.connected||!state.owner;
+  const zeroBusy=state.zero_result==='QUEUED';
+  $('imu-zero').disabled=!state.connected||!state.owner||!state.zero_supported||state.saving!=null||state.unresolved!=null||zeroBusy||state.latest.status?.values.run_state!==0;
+  const zeroMsg={
+    UNKNOWN:'结果未知，请核对连接与待确认操作。',
+    QUEUED:'正在采样与校验，请保持水平静止。',
+    OK:state.mode==='simulation'?'仿真校准完成，未写入实机。':'校准完成，Flash 校验通过。',
+    IO_ERROR:'Flash 校验失败，旧零偏已保留。',
+    DENIED:'校准未完成。检查静止状态、电量、摇杆及参数 19、20。',
+    STALE:'操作记录已失效，结果未知。'
+  };
+  $('zero-status').textContent=!state.connected?'未连接':!state.zero_supported?'当前固件不支持静置校准':zeroMsg[state.zero_result]||state.zero_result||'停机 · 拆桨 · 水平静置约 2 秒';
   $$('[data-command]').forEach(e=>e.disabled=!state.connected||!state.owner||Boolean(state.unresolved)||Boolean(state.saving));
   $('uncertain').hidden=state.unresolved==null;
   const recordingError=state.recording?.error;
@@ -168,6 +179,11 @@ async function loadLogs(){
   $$('[data-replay]').forEach(e=>e.onclick=()=>action('replay',{file:e.dataset.replay,speed:Number($('replay-speed').value)}).then(()=>{location.hash='overview';}).catch(()=>{}));
 }
 on('connect',async()=>{await action('connect',{profile:$('profile').value,port:$('port').value,baud:Number($('baud').value)});catalog=(await api('/api/catalog')).parameters;parameterValues={};parameterEdits={};renderParameters();await refresh();});
+on('imu-zero',async()=>{
+  const prompt=state.mode==='simulation'?'离线模拟静置校准，继续吗？':'已拆桨并水平放稳？将覆盖六轴旧零偏，清除横滚和俯仰微调，并将当前有效配置写入 Flash。';
+  if(!window.confirm(prompt))return;
+  await action('command',{command:8},{quiet:true});
+});
 on('disconnect',()=>action('disconnect'));on('stop',()=>action('command',{command:0}));on('claim',()=>action('claim'));on('retry',()=>action('retry'));
 $$('[data-command]').forEach(e=>e.onclick=()=>action('command',{command:Number(e.dataset.command)}).then(async()=>{if(Number(e.dataset.command)>=5)parameterValues=await action('parameter_read',{ids:catalog.filter(p=>p.category===$('parameter-category').value).map(p=>p.id)},{quiet:true});renderParameters();}).catch(()=>{}));
 $('schedule').onchange=()=>{

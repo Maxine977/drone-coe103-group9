@@ -53,8 +53,19 @@ class Frame:
             raise ValueError('Nonzero reserved payload bytes')
         return cls(kind, type_, seq, time, struct.unpack_from('<H', data, 28)[0], data[10:10 + size])
 
+def radio_frame(data: bytes) -> bytes:
+    """Translate between internal v1 and our pipe 1 format in either direction."""
+    if len(data)!=FRAME_SIZE: raise ValueError('Expected 32 bytes')
+    b=bytearray(data)
+    b[1]^=0xc0
+    b[30]^=0x3a
+    b[31]^=0x11
+    return bytes(b)
+
 class StreamDecoder:
-    def __init__(self) -> None:
+    def __init__(self, *, radio=False) -> None:
+        self.radio=radio
+        self.versions=(VERSION,0xc1) if radio is None else (0xc1 if radio else VERSION,)
         self.buffer = bytearray()
         self.good = self.bad = self.discarded = 0
 
@@ -64,14 +75,14 @@ class StreamDecoder:
         for byte in data:
             self.buffer.append(byte)
             while self.buffer and (self.buffer[0] not in (REQUEST, RESULT, TELEMETRY, STREAM)
-                    or len(self.buffer) > 1 and self.buffer[1] != VERSION
+                    or len(self.buffer) > 1 and self.buffer[1] not in self.versions
                     or len(self.buffer) > 3 and self.buffer[3] > 18):
                 del self.buffer[0]
                 self.discarded += 1
             if len(self.buffer) < FRAME_SIZE:
                 continue
             try:
-                frame = Frame.decode(bytes(self.buffer))
+                frame = Frame.decode(radio_frame(self.buffer) if self.buffer[1]==0xc1 else bytes(self.buffer))
             except ValueError:
                 self.bad += 1
                 self.discarded += 1

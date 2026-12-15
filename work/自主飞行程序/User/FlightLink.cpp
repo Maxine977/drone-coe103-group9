@@ -197,7 +197,7 @@ uint8_t FL_ProcessOn (const uint8_t bytes[32], uint8_t resp[32], uint32_t now, u
         return encode (r, resp) ? 1 : 0;
     }
 
-    const ServiceHooks hooks = {0,        0x7fU,     command,  get_param, set_param,
+    const ServiceHooks hooks = {0,        0xffU,     command,  get_param, set_param,
                                 set_plan, read_plan, external, telemetry};
     return service.handle (q, r, hooks, now, stopped != 0) && encode (r, resp) ? 1 : 0;
 }

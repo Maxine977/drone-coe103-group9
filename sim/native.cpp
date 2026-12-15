@@ -21,7 +21,7 @@ static unsigned head,tail;
 static uint32_t nowMs,faults,rcMs,saveDue;
 static uint16_t saveSeq;
 static uint8_t runState;
-static bool saving;
+static bool saving,zeroing;
 static Vec3 position,velocity,acceleration;
 static float flowX,flowY;
 static Telemetry_t t;
@@ -29,7 +29,13 @@ static Telemetry_t t;
 static void stop() {runState=0;FC_StopMission();}
 static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
     switch(command) {
-    case Stop:stop();return Ok;
+    case Stop:
+        stop();
+        if(zeroing) {zeroing=saving=false;FL_Complete(saveSeq,Denied,nowMs);}
+        return Ok;
+    case ZeroImu:
+        if(runState||saving||FC_Parameter(19)||FC_Parameter(20))return Denied;
+        saving=zeroing=true;saveSeq=sequence;saveDue=nowMs+2048;return Queued;
     case Arm:
         if(runState||saving||(faults&24U)||nowMs-rcMs>500U||!FC_State.vertical_valid)return Denied;
         runState=1;return Ok;
@@ -70,7 +76,7 @@ static int16_t count(float& residual,float increment) {
 static void tick() {
     ++nowMs;
     if(!(faults&8U))rcMs=nowMs;
-    if(saving&&int32_t(nowMs-saveDue)>=0) {saving=false;FL_Complete(saveSeq,(faults&32U)?IoError:Ok,nowMs);}
+    if(saving&&int32_t(nowMs-saveDue)>=0) {saving=zeroing=false;FL_Complete(saveSeq,(faults&32U)?IoError:Ok,nowMs);}
     if(nowMs%8U)return;
     const float dt=.008f;
     Vec3 command=runState==2?Vec3(FC_State.command_forward,FC_State.command_right,FC_State.command_climb):Vec3();
@@ -97,7 +103,7 @@ API void Sim_Reset() {
     head=tail=0;FC_Init();
     FL_Bind(Flight_ProtocolCommand, Flight_ProtocolTelemetry);
     FL_Init();FC_SeedAttitude(0,0,1,0);
-    nowMs=faults=rcMs=saveDue=0;saveSeq=0;runState=0;saving=false;position=Vec3(0,0,.04f);velocity=acceleration=Vec3();flowX=flowY=0;
+    nowMs=faults=rcMs=saveDue=0;saveSeq=0;runState=0;saving=zeroing=false;position=Vec3(0,0,.04f);velocity=acceleration=Vec3();flowX=flowY=0;
     memset(&t,0,sizeof(t));t.imu[2]=2048;t.acceleration[2]=1;t.squal=100;t.observation=0x3f;t.shutter=100;
     t.sensor_ready=0x8f; /* synthetic IMU/range/flow/barometer; no magnetic model */
     t.imu_misses=t.flow_resyncs=0xffffffffUL;

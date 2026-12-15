@@ -104,6 +104,8 @@ class Station:
                 latest=latest,history=list(self.history),trends=list(self.trends),events=list(self.events),schedule=self.poll_schedule,poll_rate=self.poll_rate,
                 log=recording['file'],recording=recording,profile=self.profile,mission=copy.deepcopy(self.mission),source_simulation=self.source_simulation,
                 unresolved=self.client.pending.sequence if self.client and self.client.pending else None,
+                zero_supported=bool(self.client and self.client.capabilities&0x80),
+                zero_result=self.client.zero_result if self.client else None,
                 saving=self.client.async_sequence if self.client else None,
                 statistics=dict(sent=self.client.sent,retries=self.client.retries,bad_crc=self.client.decoder.bad,
                     discarded=self.client.decoder.discarded,unmatched=self.client.unmatched,clock_rtt_ms=self.client.clock_rtt_ms) if self.client else {})
@@ -213,7 +215,10 @@ class Station:
         transport=NativeTransport() if profile=='simulation' else SerialTransport(port,profile=profile,baud=baud)
         # Attach immediately so a failed handshake still has an owned, closable
         # transport and a recoverable session. Disk creation is on another worker.
-        if previous: previous.transport=transport; previous.decoder=type(previous.decoder)(); previous.synced_at=None
+        if previous:
+            previous.transport=transport
+            previous.decoder=type(previous.decoder)(radio=getattr(transport,'radio',False))
+            previous.synced_at=None
         else: self.client=Client(transport,cancel_event=self.emergency)
         with self.lock:
             self.connection=(profile,port,baud); self.profile=profile; self.mode='simulation' if profile=='simulation' else 'live'

@@ -10,6 +10,33 @@ sys.path.insert(0, str(ROOT))
 from groundstation.protocol import Frame, StreamDecoder, REQUEST, COMMAND, crc16, legacy_control, legacy_status
 
 class ProtocolTests(unittest.TestCase):
+    def test_group_isolation(self):
+        from groundstation.protocol import radio_frame
+        from groundstation.transport import SerialTransport
+        from groundstation.benchmark import CountedTransport
+        from unittest.mock import Mock
+        q=Frame(REQUEST,COMMAND,1,0,42,b'\x08')
+        a=q.encode()
+        b=radio_frame(a)
+        self.assertEqual(b[1],0xc1)
+        self.assertEqual(radio_frame(b),a)
+        self.assertEqual(StreamDecoder().feed(b),[])
+        rx=StreamDecoder(radio=True)
+        self.assertEqual(rx.feed(a+b[:16]),[])
+        self.assertEqual(rx.feed(b[16:]),[q])
+        self.assertEqual(StreamDecoder(radio=None).feed(a+b),[q,q])
+        bad=bytearray(b)
+        bad[30]^=1
+        self.assertEqual(rx.feed(bad),[])
+        port=SerialTransport.__new__(SerialTransport)
+        port.radio=True
+        port.serial=Mock()
+        port.serial.write.return_value=32
+        counter=CountedTransport(port)
+        self.assertTrue(counter.radio)
+        counter.write(a)
+        port.serial.write.assert_called_once_with(b)
+
     def test_crc(self):
         self.assertEqual(crc16(b'123456789'), 0x29b1)
 

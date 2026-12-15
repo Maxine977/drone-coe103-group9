@@ -34,20 +34,28 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler-root', type=Path, default=Path(os.environ.get('LOCALAPPDATA', '')) / 'Keil_v5/ARM/ARMCLANG')
     parser.add_argument('--output', type=Path)
-    parser.add_argument('--bench-capture', action='store_true', help='motors-disabled 921600-baud wired capture image, separate output directory')
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument('--remote', action='store_true', help='paired STM32 handheld controller')
+    target.add_argument('--bench-capture', action='store_true', help='motors-disabled 921600-baud wired capture image, separate output directory')
     optimization=parser.add_mutually_exclusive_group()
     optimization.add_argument('--lto', dest='lto', action='store_true', help='AC6 link-time optimization (default, required for flight Flash budget)')
     optimization.add_argument('--no-lto', dest='lto', action='store_false', help='diagnostic build only; flight image may exceed reserved Flash')
     parser.set_defaults(lto=True)
     args = parser.parse_args()
-    folder=('build/bench-capture' if args.bench_capture else 'build/firmware')+('-lto' if args.lto else '-no-lto')
+    folder=('build/remote' if args.remote else 'build/bench-capture' if args.bench_capture else 'build/firmware')+('-lto' if args.lto else '-no-lto')
     out = (args.output or ROOT / folder).resolve()
     out.mkdir(parents=True, exist_ok=True)
     # Only a completed build may advertise a verified manifest.
     (out / 'manifest.json').unlink(missing_ok=True)
     stage = out / 'inputs'
+    remote = ROOT/'work'/'遥控器程序'
     for folder in ['Start', 'Library', 'User', 'System', 'Hardware', 'Module']:
-        shutil.copytree(FLIGHT / folder, stage / folder, dirs_exist_ok=True)
+        if args.remote and folder == 'Module': continue
+        root = remote if args.remote and folder in ('Hardware','System','User') else FLIGHT
+        shutil.copytree(root / folder, stage / folder, dirs_exist_ok=True)
+    if args.remote:
+        shutil.copy2(FLIGHT/'User/Pair.h',stage/'User')
+        shutil.copy2(FLIGHT/'System/PlatformIntrinsics.c',stage/'System')
     project = ET.parse(FLIGHT / 'Project.uvprojx')
     paths = [Path(x.text.replace('\\', '/')) for x in project.findall('.//FilePath') if x.text]
     sources = sorted({p for p in paths if p.suffix.lower() in ('.c', '.cpp', '.s')})
@@ -60,9 +68,13 @@ def main() -> int:
             relative = p.relative_to(FLIGHT)
             if relative not in sources:
                 sources.append(relative)
+    if args.remote:
+        sources = [p for p in sources if p.parts[0] in ('Start','Library')]
+        sources += sorted(p.relative_to(stage) for d in ('User','System','Hardware')
+                          for p in (stage/d).glob('*.c'))
     manifest = {str(p): hashlib.sha256((stage / p).read_bytes()).hexdigest() for p in sources}
     headers = {str(p.relative_to(stage)):hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.rglob('*') if p.suffix in ('.h','.hpp')}
-    definitions = ['-DG9_BENCH_CAPTURE=1'] if args.bench_capture else ['-DG9_SYNCHRONOUS_DELAYED=0']
+    definitions = [] if args.remote else ['-DG9_BENCH_CAPTURE=1'] if args.bench_capture else ['-DG9_SYNCHRONOUS_DELAYED=0']
     log_path = out / 'build.log'
     with log_path.open('w', encoding='utf-8') as log:
         def run(command: list[str]) -> str:
@@ -92,26 +104,28 @@ def main() -> int:
                      '-DSTM32F10X_MD', '-DUSE_STDPERIPH_DRIVER', '-D__MICROLIB', *definitions, *flags, *includes,
                      '-c', str(stage/source), '-o', str(obj)])
             objects.append(str(obj))
-        image = out / 'drone.axf'
+        image = out / ('remote.axf' if args.remote else 'drone.axf')
+        map_path = image.with_suffix('.map')
         scatter = ROOT / 'firmware/stm32f103c8.sct'
         summary = run([link, '--cpu=Cortex-M3', '--library_type=microlib', '--strict', '--scatter', str(scatter),
                        '--entry=Reset_Handler', '--map', '--symbols', '--info=sizes,totals,unused,veneers', '--callgraph',
-                       '--list', str(out/'drone.map'), '--output', str(image), *(['--lto'] if args.lto else []), *objects])
-        stack_layout=verify_stack_layout(out/'drone.map')
-        run([convert, '--i32combined', '--output', str(out/'drone.hex'), str(image)])
-        run([convert, '--bin', '--output', str(out/'drone.bin'), str(image)])
-        image_validation=verify_files(out/'drone.bin',out/'drone.map',stage/'Start/startup_stm32f10x_md.s')
+                       '--list', str(map_path), '--output', str(image), *(['--lto'] if args.lto else []), *objects])
+        stack_layout=verify_stack_layout(map_path)
+        run([convert, '--i32combined', '--output', str(image.with_suffix('.hex')), str(image)])
+        run([convert, '--bin', '--output', str(image.with_suffix('.bin')), str(image)])
+        image_validation=verify_files(image.with_suffix('.bin'),map_path,stage/'Start/startup_stm32f10x_md.s',
+                                      **({'active_irqs':('TIM1_UP_IRQHandler',)} if args.remote else {}))
         sizes = run([convert, '--text', '-z', str(image)])
         (out/'manifest.json').write_text(json.dumps({'compiler': version, 'sources_sha256': manifest,'headers_sha256':headers,
             'optimization':dict(compile='-Oz',lto=args.lto,fast_math=False),
             'objects_sha256':{Path(p).name:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in objects},
-            'build_mode':'bench_capture_motors_disabled' if args.bench_capture else 'flight','definitions':definitions,
+            'build_mode':'remote' if args.remote else 'bench_capture_motors_disabled' if args.bench_capture else 'flight','definitions':definitions,
             'capture_format':dict(magic='G9CP',version=2,packet_bytes=96,baud=921600,snapshot_hz=500) if args.bench_capture else None,
             'scatter_sha256':hashlib.sha256(scatter.read_bytes()).hexdigest(),
             'stack_layout':stack_layout,
             'image_validation':image_validation,
             'project_sha256':hashlib.sha256((FLIGHT/'Project.uvprojx').read_bytes()).hexdigest(),
-            'binary_sha256':hashlib.sha256((out/'drone.bin').read_bytes()).hexdigest(),
+            'binary_sha256':hashlib.sha256((image.with_suffix('.bin')).read_bytes()).hexdigest(),
             'image_sha256': hashlib.sha256(image.read_bytes()).hexdigest(), 'sizes': sizes}, ensure_ascii=False, indent=2), encoding='utf-8')
         print(sizes)
         print(f'Linked {image}; parameter page excluded by scatter file. No hardware flashed.')

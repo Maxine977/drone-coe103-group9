@@ -1,5 +1,6 @@
 """Bounded transports. Factory-compatible describes the radio payload, not USB framing."""
 from __future__ import annotations
+from .protocol import radio_frame
 import ctypes
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ class SerialTransport:
         try: import serial
         except ImportError as e: raise RuntimeError('Install serial support: python -m pip install -r groundstation/requirements.txt') from e
         self.port, self.profile = port, profile
+        self.radio = profile=='nrf-raw32'
         # No URL schemes or automatic DTR pulse. These adapters need only TX/RX.
         self.serial = serial.Serial(port=None,baudrate=baud or PROFILES[profile]['baud'],timeout=0,write_timeout=.2)
         self.serial.dtr = self.serial.rts = False
@@ -25,6 +27,7 @@ class SerialTransport:
         self.serial.open()
     def write(self, data: bytes):
         if len(data)!=32: raise ValueError('Only complete raw32 frames may be transmitted')
+        if self.radio: data=radio_frame(data)
         if self.serial.write(data)!=len(data): raise OSError('Short serial write; result unknown')
     def read(self, timeout: float) -> bytes:
         self.serial.timeout = max(0,timeout)

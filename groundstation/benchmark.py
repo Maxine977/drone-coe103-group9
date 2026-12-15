@@ -14,7 +14,7 @@ from .transport import NativeTransport, SerialTransport, PROFILES
 
 class CountedTransport:
     def __init__(self, inner):
-        self.inner=inner; self.tx_bytes=0; self.rx_bytes=0
+        self.inner=inner; self.radio=getattr(inner,"radio",False); self.tx_bytes=0; self.rx_bytes=0
     def write(self, data):
         self.inner.write(data); self.tx_bytes+=len(data)
     def read(self, timeout):

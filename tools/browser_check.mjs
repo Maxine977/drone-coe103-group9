@@ -53,6 +53,14 @@ try{
  await page.eval(async()=>{await action('command',{command:0});mission={waypoints:[[.5,0,.3],[.5,.5,.3],[0,0,.3]],cruise_height:.3,speed:.2,acceleration:.3,dwell:.5,fence:6,timeout:60};location.hash='mission';editMission();});
  await page.eval(async()=>{document.querySelector('#mission-upload').click();});await sleep(800);
  await check('mission upload/readback visible',()=>document.querySelector('#mission-result').textContent.includes('逐点回读一致'));
+ await page.eval(()=>{location.hash='parameters';});
+ await sleep(400);
+ await check('zero command available while stopped',()=>!document.querySelector('#imu-zero').disabled);
+ await page.eval(()=>{const saved=window.confirm;window.confirm=()=>true;document.querySelector('#imu-zero').click();setTimeout(()=>window.confirm=saved,100);});
+ await sleep(550);
+ await check('zero operation blocks duplicate commands',()=>state.zero_result==='QUEUED'&&document.querySelector('#imu-zero').disabled);
+ await sleep(2300);
+ await check('zero operation completed',()=>state.zero_result==='OK'&&document.querySelector('#zero-status').textContent.includes('仿真'));
  await page.eval(async()=>{location.hash='parameters';document.querySelector('#parameters-read').click();});await sleep(800);
  await check('parameter bank read',()=>Object.keys(parameterValues).length===24&&catalog.length===87);
  await page.eval(async()=>{const e=document.querySelector('[data-parameter="1"]');e.value='1.1';e.dispatchEvent(new Event('input'));document.querySelector('#parameters-stage').click();});await sleep(800);

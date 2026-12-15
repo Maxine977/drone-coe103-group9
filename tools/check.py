@@ -36,6 +36,7 @@ def main() -> int:
     if args.firmware:
         commands.append([sys.executable, '-X', 'utf8', 'tools/build_firmware.py'])
         commands.append([sys.executable, '-X', 'utf8', 'tools/build_firmware.py', '--bench-capture'])
+        commands.append([sys.executable, '-X', 'utf8', 'tools/build_firmware.py', '--remote'])
     results = []
     (ROOT / 'build').mkdir(exist_ok=True)
     for command in commands:

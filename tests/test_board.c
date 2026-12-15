@@ -25,6 +25,7 @@ static uint16_t motor[4];
 static uint8_t txReply[96],stubTxBlocked;
 static uint32_t stubBaud;
 static unsigned serialReplies,saves,radioSends;
+static uint8_t flash_fail;
 static unsigned oledNextSlice=64,oledChars;
 uint32_t __get_PRIMASK(void){return mask;}
 void __disable_irq(void){mask=1;}
@@ -75,7 +76,7 @@ uint8_t Store_SaveChecked(void){
     Store_Busy=1;++saves;RcLH=RcLV=RcRH=RcRV=0;RcKey=1;RcPending=1;
     /* Foreground is blocked in flash; only interrupts can run, never recurse. */
     for(unsigned i=0;i<40;++i){++FlightMillis;TIM1_UP_IRQHandler();}
-    CHECK(RunState==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);Store_Busy=0;return 1;
+    CHECK(RunState==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);Store_Busy=0;return !flash_fail;
 }
 static void expect_stopped(void){CHECK(RunState==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);}
 static void ready(void){stop_flight();remote(0,1,0);advance(16,1);CHECK(RunState==STATE_READY);}
@@ -296,6 +297,70 @@ int main(int argc,char **argv){
     CHECK(Flight_ProtocolTelemetry(48,bytes,&length,&sample));
     uint32_t gap;memcpy(&gap,bytes+4,4);CHECK(gap==101);
     memcpy(&gap,bytes+8,4);CHECK(gap==100);
+    /* A foreign PC request cannot take ownership or enter the radio mailbox. */
+    FL_Init();
+    queue_sample(1, 1, NULL, 0, FlightMillis);
+    memcpy(NRF24L01_RxPacket,LinkRequest,32);
+    LinkPending=0;
+    NRF24L01_RxPipe=1;
+    radioPending=1;
+    flight_foreground();
+    CHECK(!LinkPending);
+    group_frame(NRF24L01_RxPacket);
+    radioPending=1;
+    flight_foreground();
+    CHECK(LinkPending==3);
+    advance(16,0);
+    CHECK(FL_Session()==42 && NRF24L01_TxPacket[1]==0xc1);
+    group_frame(NRF24L01_TxPacket);
+    CHECK(NRF24L01_TxPacket[1]==1 && NRF24L01_TxPacket[10]==0);
+
+    stop_flight();
+    Sensors.ax=-32; Sensors.ay=43; Sensors.az=2064;
+    Sensors.gx=8; Sensors.gy=-10; Sensors.gz=-2;
+    RollTrim=1.5f; PitchTrim=-2;
+    unsigned old_saves=saves;
+    uint8_t cal=8, status[]={2,0};
+    request(3,2,&cal,1);
+    CHECK(txReply[10]==9 && ZeroMode==ZeroSample);
+    remote(0,1,0);
+    advance(1200,1);
+    expect_stopped();
+    CHECK(saves==old_saves);
+    advance(1000,1);
+    request(12,3,status,2);
+    CHECK(txReply[10]==0 && saves==old_saves+1 && ZeroMode==ZeroSaved);
+    CHECK(AXOffset==-32 && AYOffset==43 && AZOffset==16);
+    CHECK(GXOffset==8 && GYOffset==-10 && GZOffset==-2);
+    CHECK(RollTrim==0 && PitchTrim==0 && ax==0 && ay==0 && az==1);
+    CHECK(gx==0 && gy==0 && gz==0);
+    expect_stopped();
+
+    CHECK(zero_begin(4,0)==9);
+    advance(50,0);
+    Sensors.ax=100;
+    advance(8,0);
+    CHECK(ZeroMode==ZeroMotion && saves==old_saves+1);
+    CHECK(zero_begin(5,0)==9);
+    imuMissing=1;advance(8,0);imuMissing=0;
+    CHECK(ZeroMode==ZeroMotion && saves==old_saves+1);
+    CHECK(zero_begin(6,0)==9);
+    remote(0,2,0);advance(8,0);
+    CHECK(ZeroMode==ZeroCancel && saves==old_saves+1);
+    CHECK(FC_SetParameter(19,1) && FC_ApplyParameters());
+    CHECK(zero_begin(7,0)==7 && ZeroMode==ZeroDenied);
+    CHECK(FC_SetParameter(19,0) && FC_ApplyParameters());
+    flash_fail=1;
+    memset(NRF24L01_RxPacket,0,32);
+    NRF24L01_RxPipe=0;NRF24L01_RxPacket[0]=0x11;
+    NRF24L01_RxPacket[5]=G9_RC_ZERO;NRF24L01_RxPacket[6]=9;
+    radioPending=1;
+    flight_foreground();
+    advance(2200,1);
+    CHECK(ZeroMode==ZeroIO && ZeroToken==9 && saves==old_saves+2);
+    CHECK(AXOffset==-32 && (int16_t)Store_Data[1]==-32);
+    expect_stopped();
+
     printf("PASS actual main foreground/ISR: %u checks, IMU calls %lu\n",checks,(unsigned long)imuCalls);return 0;
 #endif
 }

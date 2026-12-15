@@ -37,6 +37,7 @@ BOUND_BINARY='4b2fe63a56aceede37ee6bc42d8f6feedf2688b30a7614726d466fbb5b2c1329'
 # AC6 fromelf: fuse takes Optical in r0, loads the worker into r8.
 # Pin both addresses and check the embedded filter layout against DWARF.
 WORKER_BINARIES={
+    '7a5619d128ff0726c568f5b25c2d17492582da8f1e2375a8f7d2efd1e1f292ef':(0x20000ebc,0x08008175),
     '0b7fcf6ea7fc83fd32d212cc24b8987c45cbef1b65981a31051d692cbe74c8a3':(0x20000e40,0x08007f39),
     '1922b4c734064a19ad96e7a9c7e68a5437b3d1875372c602a10af72336482ae9':(0x20000f1c,0x08007dbd),
     'f05814652218bc064273403cd0e5b6b33f615f2eaab64aeb42ec8f1eee55ae20':(0x20000f5c,0x080080dd)}

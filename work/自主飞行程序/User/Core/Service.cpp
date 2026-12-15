@@ -291,7 +291,7 @@ bool Service::handle (const Frame& q, Frame& r, const ServiceHooks& app, uint32_
 ResultCode Service::process (const Frame& q, Frame& r, const ServiceHooks& app, uint32_t now,
                              bool stopped) {
     if (q.type == Command) {
-        if (q.length != 1 || q.payload[0] > DiscardParameters || !app.command) return Invalid;
+        if (q.length != 1 || q.payload[0] > ZeroImu || !app.command) return Invalid;
         if (q.payload[0] >= SaveParameters && !stopped) return Denied;
         return app.command (app.context, q.payload[0], q.sequence);
     }

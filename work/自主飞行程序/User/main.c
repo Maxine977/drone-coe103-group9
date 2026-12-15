@@ -27,6 +27,7 @@
 #include "FlightLink.h"
 #include "Telemetry.h"
 #include "StatusDisplay.h"
+#include "Zero.h"
 #ifndef G9_ENABLE_LEGACY_MENU
 #define G9_ENABLE_LEGACY_MENU 0
 #endif
@@ -142,10 +143,12 @@ void LoadParam(void)
 
 /* Control ownership: only TIM1 changes run state, setpoints and core state.
  * The foreground validates radio input and publishes a bounded mailbox.
- * Factory protocol is unchanged. Extended telemetry is added separately. */
+ * Pipe 0 carries paired remote input. Pipe 1 carries grouped PC frames. */
 static volatile uint8_t RcPending,EmergencyPending,SavePending,MaintenanceBusy;
 static volatile int8_t RcLH,RcLV,RcRH,RcRV;
-static volatile uint8_t RcKey;
+static volatile uint8_t RcKey, RcToken;
+static volatile uint8_t ZeroMode, ZeroToken;
+static ZeroWindow ZeroWin;
 static uint32_t LastRcMs,LastBaroMs,LastMagMs;
 static volatile uint32_t RcReceived,LastRcReceivedMs,RcRxGapMax;
 static uint32_t RcApplyGapMax;
@@ -188,17 +191,56 @@ static void stop_flight(void) {
     RunState=STATE_STOP;FC_StopMission();reset_controllers();motors_off();LH=LV=RH=RV=0;VerticalFault=0;
 }
 static uint8_t neutral(void) { return abs(LH)<=10 && abs(LV)<=10 && abs(RH)<=10 && abs(RV)<=10; }
+static uint8_t zero_begin(uint8_t token, uint16_t seq) {
+    if (ZeroMode == ZeroSample || ZeroMode == ZeroWrite || SavePending ||
+        SaveResultPending || MaintenanceBusy || Store_Busy) return 6;
+    ZeroToken = token;
+    ZeroMode = ZeroDenied;
+    if (RunState != STATE_STOP || !neutral() || !Sensors.imu_ready ||
+        !(BatteryVoltage > FC_Parameter(14)) || FC_Parameter(19) || FC_Parameter(20)) return 7;
+
+    memset(&ZeroWin, 0, sizeof(ZeroWin));
+    SaveNeedsResult = !token;
+    SaveSequence = seq;
+    ZeroMode = ZeroSample;
+    return 9;
+}
+
+static void zero_end(uint8_t state) {
+    ZeroMode = state;
+    if (SaveNeedsResult) {
+        SaveResultCode = state == ZeroSaved ? 0 : state == ZeroIO ? 10 : 7;
+        SaveResultPending = 1;
+        SaveNeedsResult = 0;
+    }
+}
+
+static void zero_cancel(void) {
+    if (ZeroMode == ZeroSample || (ZeroMode == ZeroWrite && !MaintenanceBusy)) {
+        SavePending = 0;
+        zero_end(ZeroCancel);
+    }
+}
+
 static void consume_remote(uint32_t now) {
 #if G9_BENCH_CAPTURE
     (void)now;RcPending=0;stop_flight();return;
 #endif
     uint8_t key;
     if(MaintenanceBusy||Store_Busy) { RcPending=0;stop_flight();return; }
-    if(EmergencyPending) { EmergencyPending=0;RcPending=0;stop_flight();return; }
+    if(EmergencyPending) { zero_cancel();EmergencyPending=0;RcPending=0;stop_flight();return; }
     if(!RcPending) return;
     if(RcSeen && (uint32_t)(now-LastRcMs)>RcApplyGapMax)RcApplyGapMax=(uint32_t)(now-LastRcMs);
     LH=RcLH;LV=RcLV;RH=RcRH;RV=RcRV;key=RcKey;RcPending=0;LastRcMs=now;RcSeen=1;
-    if(key==2) { stop_flight();return; }
+    if(key==2) { zero_cancel();stop_flight();return; }
+    if(ZeroMode==ZeroSample || ZeroMode==ZeroWrite) {
+        if(!neutral()) zero_cancel();
+        return;
+    }
+    if(key==G9_RC_ZERO && RcToken && RcToken!=ZeroToken) {
+        zero_begin(RcToken,0);
+        return;
+    }
     if(FC_State.mission_active && (abs(LH)>15||abs(LV)>15||abs(RH)>15||abs(RV)>15)) FC_StopMission();
     if(VerticalFault && (abs(LV)>15||abs(RH)>15||abs(RV)>15)) VerticalFault=0;
     if(key==1 && RunState==STATE_STOP && neutral() && BatteryVoltage>FC_Parameter(14)+.05f && Sensors.imu_ready && AttitudeSeeded &&
@@ -316,8 +358,10 @@ static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
     if(command!=0)return 7;
 #endif
     uint32_t now=FlightMillis;
+    if(command && (ZeroMode==ZeroSample || ZeroMode==ZeroWrite))return 6;
     switch(command) {
-    case 0: stop_flight();return 0;
+    case 0: zero_cancel();stop_flight();return 0;
+    case 8: return zero_begin(0,sequence);
     case 1:
         if(RunState!=STATE_STOP||!RcSeen||!neutral()||(uint32_t)(now-LastRcMs)>(uint32_t)FC_Parameter(16)||
            BatteryVoltage<=FC_Parameter(14)+.05f||!AttitudeSeeded||!Sensors.imu_ready||!FC_State.vertical_valid)return 7;
@@ -393,6 +437,14 @@ static void receive_link(const uint8_t packet[32],uint8_t source) {
     else {memcpy(LinkRequest,packet,32);LinkPending=source;}
     unlock_irq(mask);
 }
+/* Pipe 1 uses a team-specific wire version and CRC mask. UART stays v1.
+ * Translate only at the radio boundary, never mutate cached replies. */
+static void group_frame(uint8_t *p) {
+    p[1] ^= 0xc0;
+    p[30] ^= 0x3a;
+    p[31] ^= 0x11;
+}
+
 static void link_foreground(uint32_t now) {
     uint8_t tx=NRF24L01_SendPoll(now),byte,packet[32];
     if(tx==1)++RadioSent;else if(tx)++RadioErrors;
@@ -402,7 +454,9 @@ static void link_foreground(uint32_t now) {
         if(source==1) {if(Serial_TryWrite(reply,32))sent=1;}
         else if(!NRF24L01_IsBusy()) {
             memcpy(NRF24L01_TxAddress,source==3?NRF24L01_PcAddress:NRF24L01_RxAddress,5);
-            memcpy(NRF24L01_TxPacket,reply,32);if(NRF24L01_SendStart(now))sent=1;
+            memcpy(NRF24L01_TxPacket,reply,32);
+            if(source==3)group_frame(NRF24L01_TxPacket);
+            if(NRF24L01_SendStart(now))sent=1;
         }
         if(sent){if(normal)ReplyPending=0;else ExternalReplyPending=0;}
     }
@@ -419,7 +473,7 @@ static void link_tick(uint32_t now) {
                 if(FC_NavigationExternal(ExternalJob.x,ExternalJob.y,ExternalJob.height,ExternalJob.variance,ExternalJob.sample_ms,ExternalJob.token))ExternalPending=source;
                 else if(FL_CompleteExternal(ExternalJob.token,0,LinkReply,now)){ReplySource=source;ReplyPending=1;}
             }
-        }else if(FL_ProcessOn(LinkRequest,LinkReply,now,RunState==STATE_STOP,source)) {ReplySource=source;ReplyPending=1;}
+        }else if(FL_ProcessOn(LinkRequest,LinkReply,now,RunState==STATE_STOP && ZeroMode!=ZeroSample && ZeroMode!=ZeroWrite,source)) {ReplySource=source;ReplyPending=1;}
         LinkPending=0;
     }
 }
@@ -439,6 +493,7 @@ static void stream_foreground(uint32_t now){
         if(NRF24L01_IsBusy() || (RcRxSeen && age>=96 && age<=101)){++LinkDrops;return;}
         memcpy(NRF24L01_TxAddress,NRF24L01_PcAddress,5);
         memcpy(NRF24L01_TxPacket,packet,32);
+        group_frame(NRF24L01_TxPacket);
         if(!NRF24L01_SendStart(now))++LinkDrops;
     }
 }
@@ -495,13 +550,16 @@ static void flight_foreground(void) {
             int8_t lh=(int8_t)NRF24L01_RxPacket[1],lv=(int8_t)NRF24L01_RxPacket[2];
             int8_t rh=(int8_t)NRF24L01_RxPacket[3],rv=(int8_t)NRF24L01_RxPacket[4];
             uint8_t key=NRF24L01_RxPacket[5];
-            if(id==0x90 && NRF24L01_RxPipe<=1)receive_link(NRF24L01_RxPacket,NRF24L01_RxPipe==1?3:2);
-            if(NRF24L01_RxPipe==0 && (id==0x10||id==0x11) && abs(lh)<=100&&abs(lv)<=100&&abs(rh)<=100&&abs(rv)<=100&&key<=8) {
+            if(id==0x90 && NRF24L01_RxPipe==1 && NRF24L01_RxPacket[1]==0xc1) {
+                group_frame(NRF24L01_RxPacket);
+                receive_link(NRF24L01_RxPacket,3);
+            }
+            if(NRF24L01_RxPipe==0 && (id==0x10||id==0x11) && abs(lh)<=100&&abs(lv)<=100&&abs(rh)<=100&&abs(rv)<=100&&(key<=8 || (key==G9_RC_ZERO && NRF24L01_RxPacket[6]))) {
                 uint32_t mask=lock_irq();
                 uint32_t received=FlightMillis;
                 if(RcRxSeen && (uint32_t)(received-LastRcReceivedMs)>RcRxGapMax)RcRxGapMax=(uint32_t)(received-LastRcReceivedMs);
                 ++RcReceived;LastRcReceivedMs=received;RcRxSeen=1;
-                RcLH=lh;RcLV=lv;RcRH=rh;RcRV=rv;RcKey=key;RcPending=1;
+                RcLH=lh;RcLV=lv;RcRH=rh;RcRV=rv;RcKey=key;RcToken=NRF24L01_RxPacket[6];RcPending=1;
                 if(key==2) EmergencyPending=1;
                 unlock_irq(mask);
                 if(id==0x11) {
@@ -511,7 +569,11 @@ static void flight_foreground(void) {
                     memset(NRF24L01_TxPacket,0,32);NRF24L01_TxPacket[0]=0x12;NRF24L01_TxPacket[1]=mode;
                     memcpy(&NRF24L01_TxPacket[2],&t,2);memcpy(&NRF24L01_TxPacket[4],&b,4);
                     memcpy(&NRF24L01_TxPacket[8],&r,4);memcpy(&NRF24L01_TxPacket[12],&p,4);
-                    memcpy(&NRF24L01_TxPacket[16],&y,4);memcpy(&NRF24L01_TxPacket[20],&h,4);NRF24L01_SendStart(now);
+                    memcpy(&NRF24L01_TxPacket[16],&y,4);memcpy(&NRF24L01_TxPacket[20],&h,4);
+                    NRF24L01_TxPacket[24]=ZeroMode;
+                    NRF24L01_TxPacket[25]=ZeroToken;
+                    NRF24L01_TxPacket[26]=RunState;
+                    NRF24L01_SendStart(now);
                 }
             }
         }
@@ -519,14 +581,33 @@ static void flight_foreground(void) {
         stream_foreground(FlightMillis);
         if(SavePending && RunState==STATE_STOP) {
             uint32_t mask=lock_irq();
-            if(RunState==STATE_STOP)MaintenanceBusy=1;
+            if(RunState==STATE_STOP && SavePending)MaintenanceBusy=1;
             unlock_irq(mask);
-            if(MaintenanceBusy||Store_Busy) {
-                memcpy(&Store_Data[7],&RollTrim,4);memcpy(&Store_Data[9],&PitchTrim,4);
-                uint8_t saved=Store_SaveChecked();SavePending=0;
-                if(SaveNeedsResult) {SaveResultCode=saved?0:10;SaveResultPending=1;SaveNeedsResult=0;}
-                mask=lock_irq();RcPending=0;
-                if(FC_NavigationActive()){FC_ResetEstimator();AttitudeSeeded=0;}
+            if(MaintenanceBusy) {
+                uint16_t prior[10];
+                uint8_t zero = ZeroMode==ZeroWrite;
+                if(zero) {
+                    memcpy(prior, Store_Data+1, sizeof(prior));
+                    zero_store(&ZeroWin, Store_Data);
+                } else {
+                    memcpy(&Store_Data[7],&RollTrim,4);
+                    memcpy(&Store_Data[9],&PitchTrim,4);
+                }
+
+                uint8_t saved=Store_SaveChecked();
+                mask=lock_irq();
+                SavePending=RcPending=0;
+                if(zero) {
+                    if(saved) LoadParam();
+                    else memcpy(Store_Data+1, prior, sizeof(prior));
+                    zero_end(saved ? ZeroSaved : ZeroIO);
+                    reset_controllers();
+                } else if(SaveNeedsResult) {
+                    SaveResultCode=saved?0:10;
+                    SaveResultPending=1;
+                    SaveNeedsResult=0;
+                }
+                if(zero || FC_NavigationActive()){FC_ResetEstimator();AttitudeSeeded=0;}
                 MaintenanceBusy=0;unlock_irq(mask);
             }
         }
@@ -584,7 +665,17 @@ void TIM1_UP_IRQHandler(void) {
     external_tick(now);
     if(BatteryVoltage<FC_Parameter(15)) { if(low_count<1000)++low_count;else UnderVoltageFlag=1; }else low_count=0;
     if((phase&1U)==0) {
-        if(SensorHub_Imu(now)) {
+        uint8_t fresh_imu=SensorHub_Imu(now);
+        if(ZeroMode==ZeroSample) {
+            int16_t raw[6]={Sensors.ax,Sensors.ay,Sensors.az,Sensors.gx,Sensors.gy,Sensors.gz};
+            uint8_t step=fresh_imu ? zero_push(&ZeroWin,raw,now) : ZeroMotion;
+            if(step==ZeroMotion) zero_end(step);
+            else if(step==ZeroWrite) {
+                if(BatteryVoltage>FC_Parameter(14)) {ZeroMode=ZeroWrite;SavePending=1;}
+                else zero_end(ZeroDenied);
+            }
+        }
+        if(fresh_imu) {
             AX=Sensors.ax;AY=Sensors.ay;AZ=Sensors.az;GX=Sensors.gx;GY=Sensors.gy;GZ=Sensors.gz;
             uint8_t acc_cal=FC_Parameter(19)!=0,gyro_cal=FC_Parameter(20)!=0;
             float v[6];

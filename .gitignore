@@ -62,6 +62,13 @@ nRF24L01(1)/
 *.csv
 *.pyc
 __pycache__/
+build/
+.venv/
+.pytest_cache/
 sim/report.html
 飞行评分分析.html
 
+
+# Local art-direction scratch and raw traffic recordings
+.taste-skill/
+*.jsonl

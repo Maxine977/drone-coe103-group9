@@ -1,0 +1,7 @@
+{
+  "takeoff": {"completed": false, "time_s": null, "record": ""},
+  "hover": {"completed": false, "time_s": null, "record": ""},
+  "landing": {"completed": false, "time_s": null, "record": ""},
+  "motor_stop": {"completed": false, "time_s": null, "record": ""},
+  "return": {"completed": false, "time_s": null, "record": ""}
+}

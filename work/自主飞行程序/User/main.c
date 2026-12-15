@@ -23,25 +23,40 @@
 #include "PID.h"
 #include "Utils.h"
 #include "DebugMode.h"
-#include "FlightMission.h"
+#include "FlightCore.h"
+#include "FlightLink.h"
+#include "Telemetry.h"
+#include "StatusDisplay.h"
+#ifndef G9_ENABLE_LEGACY_MENU
+#define G9_ENABLE_LEGACY_MENU 0
+#endif
+#include "SensorHub.h"
+#include "Perf.h"
 
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
+
+#ifndef G9_BENCH_CAPTURE
+#define G9_BENCH_CAPTURE 0
+#endif
+#if G9_BENCH_CAPTURE
+#include "BenchCapture.h"
+#endif
 
 /*运行状态*/
 #define STATE_STOP			0		//停止状态，控制程序不工作，电机停转
 #define STATE_READY			1		//就绪状态，按启动键后进入，电机暂时不转，上推左摇杆后切换到工作状态
 #define STATE_RUNNING		2		//工作状态，控制程序工作
 
-uint8_t RunState = STATE_STOP;		//默认停止状态
+volatile uint8_t RunState = STATE_STOP;		//默认停止状态
 
 /*飞行模式*/
 #define MODE_STAB			0		//自稳模式，手动控制油门，手动控制水平位置
 #define MODE_ALT			1		//定高模式，自动控制油门（气压计定高），手动控制水平位置
 #define MODE_POS			2		//定点模式，自动控制油门（激光定高），自动控制水平位置（光流定点）
 
-uint8_t FlyMode = MODE_ALT;			//默认定高模式
+volatile uint8_t FlyMode = MODE_ALT;			//默认定高模式
 
 /*姿态相关数据*/
 uint8_t IMUFlag;					//姿态初始化标志位，置1后，自动用加速度计初始化一次姿态四元数
@@ -106,7 +121,7 @@ uint8_t UnderVoltageFlag;			//欠压标志位，电池电压低于判定阈值�
 
 float Plot1, Plot2, Plot3, Plot4;	//绘图临时变量
 
-uint8_t DebugFlag;					//调试标志位，进入调试模式时置1
+volatile uint8_t DebugFlag;					//调试标志位，进入调试模式时置1
 uint16_t TimerCount;				//定时中断执行时间
 uint16_t TimerCountMax;				//定时中断执行时间的最大值
 
@@ -120,810 +135,547 @@ void LoadParam(void)
 	GXOffset = Store_Data[4];				//陀螺仪零偏
 	GYOffset = Store_Data[5];
 	GZOffset = Store_Data[6];
-	RollTrim = *(float *)&Store_Data[7];	//横滚微调
-	PitchTrim = *(float *)&Store_Data[9];	//俯仰微调
+	memcpy(&RollTrim, &Store_Data[7], sizeof(RollTrim));	//横滚微调
+	memcpy(&PitchTrim, &Store_Data[9], sizeof(PitchTrim));	//俯仰微调
 }
 
-int main(void)
-{
-	OLED_Init();		//OLED初始化
-	
-	OLED_Clear();		//显示程序信息
-	OLED_ShowString(0, 0,  "   [江协科技]   ", OLED_8X16);
-	OLED_ShowString(0, 16, " 四轴飞行器程序 ", OLED_8X16);
-	OLED_ShowString(0, 32, "      V1.0      ", OLED_8X16);
-	OLED_ShowString(0, 48, "                ", OLED_8X16);
-	OLED_Update();
-	
-	Delay_ms(100);
-	
-	OLED_Clear();
-	
-	LED_Init();			//LED初始化
-	Key_Init();			//按键初始化
-	PWM_Init();			//PWM初始化，用于驱动4个电机
-	AD_Init();			//AD初始化，用于读取电池电压
-	NRF24L01_Init();	//NRF24L01初始化，用于遥控器通信
-	Serial_Init(9600);	//串口初始化，用于蓝牙串口通信
-	QMI8658_Init();		//QMI8658初始化，加速度计陀螺仪
-	QMC6309_Init();		//QMC6309初始化，磁力计
-						//磁力计使用较为繁琐，后续将在视频中演示使用方法，此程序暂时未使用磁力计数据
-	SPA06_Init();		//SPA06初始化，气压计
-	VL53L1X_Init();		//VL53L1X初始化，激光测距
-	PAA3905_Init();		//PAA3905初始化，光流
-	
-	/*判断激光+光流模块是否存在*/
-	if (VL53L1X_GetID() == 0xEACC && PAA3905_GetID() == 0xA2)
-	{
-		ModuleExist = 1;	//如果读取ID正确，则置标志位为1
-	}
-	
-	Store_Init();		//FLASH存储初始化
-	LoadParam();		//上电后加载FLASH中保存的参数
-	
-	IMUFlag = 1;		//初始化一次姿态四元数
-	BaroFlag = 1;		//初始化气压高度，设置当前相对高度为0
-	
-	Timer_Init();		//定时器初始化，TIM1，定时中断1ms
-	
-	while (1)
-	{
-		/*电池电压*/
-		static float BatteryVoltageBuffer[10]; 		//读取电池电压，进行均值滤波，减小数值波动
-		BatteryVoltage = AverageFilter(BatteryVoltageBuffer, 10, AD_GetBatteryVoltage());
-		
-		/*状态指示*/
-		/*如果当前是自稳模式，则LED1闪烁，否则，停止状态时LED1熄灭，就绪/工作状态时，LED1常亮*/
-		LED_SetMode(1, FlyMode == MODE_STAB ? LED_FLASH : (RunState == STATE_STOP ? LED_OFF : LED_ON));
-		/*如果当前是定高模式，则LED2闪烁，否则，停止状态时LED2熄灭，就绪/工作状态时，LED2常亮*/
-		LED_SetMode(2, FlyMode == MODE_ALT  ? LED_FLASH : (RunState == STATE_STOP ? LED_OFF : LED_ON));
-		/*如果当前是定点模式，则LED3闪烁，否则，停止状态时LED3熄灭，就绪/工作状态时，LED3常亮*/
-		LED_SetMode(3, FlyMode == MODE_POS  ? LED_FLASH : (RunState == STATE_STOP ? LED_OFF : LED_ON));
-		/*如果当前电池电量过低，则LED4闪烁，否则，停止状态时LED4熄灭，就绪/工作状态时，LED4常亮*/
-		LED_SetMode(4, UnderVoltageFlag     ? LED_FLASH : (RunState == STATE_STOP ? LED_OFF : LED_ON));
-		
-		/*按键操作*/
-		if (Key_Check(KEY_1, KEY_SINGLE))	//K1按键单击
-		{
-			//无操作
-		}
-		if (Key_Check(KEY_1, KEY_LONG))		//K1按键长按
-		{
-			/*进入调试模式*/
-			DebugFlag = 1;					//调试标志位置1
-			OLED_Clear();
-			Key_Clear();
-			LED_SetMode(1, LED_OFF);		//LED熄灭
-			LED_SetMode(2, LED_OFF);
-			LED_SetMode(3, LED_OFF);
-			LED_SetMode(4, LED_OFF);
-			PWM_SetCompare1(0);				//电机停转
-			PWM_SetCompare2(0);
-			PWM_SetCompare3(0);
-			PWM_SetCompare4(0);
-			
-			DebugMode();	//执行调试模式函数，程序会阻塞在此函数中，直到调试模式退出
-		}
-		
-		/*数据接收*/
-		if (NRF24L01_Receive() == 1)
-		{
-			RemoteWatchDog = 3000;			//喂狗
-			
-			uint8_t ID = NRF24L01_RxPacket[0];		//遥控数据包第0个字节为ID
-			if (ID == 0x10 || ID == 0x11)	//如果ID是0x10或0x11，则执行操作
-			{
-				if (ID == 0x11)				//如果ID是0x11，则向遥控器回传数据
-				{
-					NRF24L01_TxPacket[0] = 0x12;						//回传数据的ID是0x12
-					NRF24L01_TxPacket[1] = FlyMode;						//飞行模式
-					*(int16_t *)&NRF24L01_TxPacket[2] = Throttle;		//油门
-					*(float *)&NRF24L01_TxPacket[4] = BatteryVoltage;	//电池电压
-					*(float *)&NRF24L01_TxPacket[8] = Roll;				//横滚角
-					*(float *)&NRF24L01_TxPacket[12] = Pitch;			//俯仰角
-					*(float *)&NRF24L01_TxPacket[16] = Yaw;				//偏航角
-					*(float *)&NRF24L01_TxPacket[20] = Height;			//高度
-					
-					NRF24L01_Send();		//发送回传数据
-				}
-				
-				/*接收遥控器数据*/
-				LH = NRF24L01_RxPacket[1];			//左摇杆横向
-				LV = NRF24L01_RxPacket[2];			//左摇杆纵向
-				RH = NRF24L01_RxPacket[3];			//右摇杆横向
-				RV = NRF24L01_RxPacket[4];			//右摇杆纵向
-				uint8_t KEY = NRF24L01_RxPacket[5];	//遥控器按键键码
-				
-				/*执行遥控操作*/
-				if (UnderVoltageFlag == 0)			//如果当前电量充足
-				{
-					if (FlyMode == MODE_STAB)				//自稳模式下
-					{
-						Throttle = LV;						//左摇杆纵向控制油门
-						RollPID.Target = RH / 5.0;			//右摇杆横向控制横滚PID目标值
-						PitchPID.Target = -RV / 5.0;		//右摇杆纵向控制俯仰PID目标值
-					}
-					else if (FlyMode == MODE_ALT)			//定高模式下
-					{
-						HeightRatePID.Target = LV / 2.0;	//左摇杆纵向控制高度PID目标值
-						RollPID.Target = RH / 5.0;			//右摇杆横向控制横滚PID目标值
-						PitchPID.Target = -RV / 5.0;		//右摇杆纵向控制俯仰PID目标值
-					}
-					else if (FlyMode == MODE_POS)			//定点模式下
-					{
-						/* 任一摇杆动作都立即把控制权还给飞手 */
-						if (FlightMission_IsActive() &&
-							(abs(LH) > 15 || abs(LV) > 15 ||
-							 abs(RH) > 15 || abs(RV) > 15))
-						{
-							FlightMission_Stop();
-						}
-						
-						/* 退出自主任务的同一帧恢复手动速度目标 */
-						if (!FlightMission_IsActive())
-						{
-							HeightRatePID.Target = LV / 2.0;	//左摇杆纵向控制高度PID目标值
-							RightRatePID.Target = RH * 4;		//右摇杆横向控制向右速度PID目标值
-							ForwardRatePID.Target = RV * 4;		//右摇杆纵向控制向前速度PID目标值
-						}
-					}
-				}
-				else								//当前电量不足
-				{
-					FlightMission_Stop();
-					if (FlyMode == MODE_STAB)				//自稳模式下
-					{
-						Throttle = LV;						//正常控制
-						RollPID.Target = RH / 5.0;
-						PitchPID.Target = -RV / 5.0;
-					}
-					else if (FlyMode == MODE_ALT)			//定高模式下
-					{
-						HeightRatePID.Target = -50;			//强制降落
-						RollPID.Target = RH / 5.0;
-						PitchPID.Target = -RV / 5.0;
-					}
-					else if (FlyMode == MODE_POS)			//定点模式下
-					{
-						HeightRatePID.Target = -50;			//强制降落
-						RightRatePID.Target = RH * 4;
-						ForwardRatePID.Target = RV * 4;
-					}
-				}
-				
-				/*先按K1，进入就绪状态，随后上推左摇杆起飞*/
-				if (LV > 10 && RunState == STATE_READY)		//就绪状态下，上推了左摇杆
-				{
-					/*PID初始化*/
-					PID_Init(&RollRatePID);
-					PID_Init(&PitchRatePID);
-					PID_Init(&YawRatePID);
-					PID_Init(&RollPID);
-					PID_Init(&PitchPID);
-					PID_Init(&YawPID);
-					PID_Init(&ForwardRatePID);
-					PID_Init(&RightRatePID);
-					PID_Init(&HeightRatePID);
-					
-					/*变量初始化*/
-					DownAccCor = 0;
-					DownVel = 0;
-					DownPos = 0;
-					
-					YawPID.Target = 0;
-					IMUFlag = 1;			//初始化一次姿态四元数
-					BaroFlag = 1;			//初始化气压高度，设置当前相对高度为0
-					
-					RunState = STATE_RUNNING;		//进入工作状态
-				}
-				
-				if (KEY == 1)		//遥控器K1按下
-				{
-					FlightMission_Stop();
-					/*变量初始化*/
-					HeightRatePID.Target = 0;
-					UnderVoltageFlag = 0;
-					
-					RunState = STATE_READY;		//进入就绪状态
-				}
-				if (KEY == 2)		//遥控器K2按下
-				{
-					FlightMission_Stop();
-					RunState = STATE_STOP;		//进入停止状态
-				}
-				if (KEY == 3)		//遥控器K3按下
-				{
-					FlightMission_Stop();
-					/*飞行模式-*/
-					if (FlyMode == MODE_POS)
-					{
-						FlyMode = MODE_ALT;
-					}
-					else if (FlyMode == MODE_ALT)
-					{
-						FlyMode = MODE_STAB;
-					}
-					
-					/*重定高度，用于定高模式和定点模式切换时高度的平滑过渡*/
-					RedefineHeightFlag = 1;
-				}
-				if (KEY == 4)		//遥控器K4按下
-				{
-					/*飞行模式+*/
-					if (FlyMode == MODE_STAB)
-					{
-						FlyMode = MODE_ALT;
-					}
-					else if (FlyMode == MODE_ALT && ModuleExist == 1)
-					{
-						LaserWatchDog = 3000;
-						FlyMode = MODE_POS;		//激光+光流模块存在时，才能进入定点模式
-					}
-					else if (FlyMode == MODE_POS && RunState == STATE_RUNNING)
-					{
-						if (FlightMission_IsActive())
-						{
-							FlightMission_Stop();
-						}
-						else if (UnderVoltageFlag == 0 &&
-								 RemoteWatchDog > 0 && LaserWatchDog > 0)
-						{
-							FlightMission_Start();
-							YawPID.Target = Yaw;	//自主飞行期间保持启动时的航向
-						}
-					}
-					
-					/*重定高度，用于定高模式和定点模式切换时高度的平滑过渡*/
-					RedefineHeightFlag = 1;
-				}
-				if (KEY == 5)		//遥控器K5按下
-				{
-					/*向左微调*/
-					PitchTrim += 0.5f;
-					if (PitchTrim > 10.0f)
-					{
-						PitchTrim = 10.0f;
-					}
-					*(float *)&Store_Data[9] = PitchTrim;
-					Store_Save();	//保存微调参数
-				}
-				if (KEY == 6)		//遥控器K6按下
-				{
-					/*向右微调*/
-					PitchTrim -= 0.5f;
-					if (PitchTrim < -10.0f)
-					{
-						PitchTrim = -10.0f;
-					}
-					*(float *)&Store_Data[9] = PitchTrim;
-					Store_Save();	//保存微调参数
-				}
-				if (KEY == 7)		//遥控器K7按下
-				{
-					/*向前微调*/
-					RollTrim += 0.5f;
-					if (RollTrim < -10.0f)
-					{
-						RollTrim = -10.0f;
-					}
-					*(float *)&Store_Data[7] = RollTrim;
-					Store_Save();	//保存微调参数
-				}
-				if (KEY == 8)		//遥控器K8按下
-				{
-					/*向后微调*/
-					RollTrim -= 0.5f;
-					if (RollTrim > 10.0f)
-					{
-						RollTrim = 10.0f;
-					}
-					*(float *)&Store_Data[7] = RollTrim;
-					Store_Save();	//保存微调参数
-				}
-			}
-		}
-		
-		/*异常处理*/
-		if (RemoteWatchDog == 0)	//连续3秒未收到遥控数据，遥控器断连
-		{
-			FlightMission_Stop();
-			if (FlyMode == MODE_STAB)
-			{
-				Throttle = 30;				//强制油门为30，降落
-				RollPID.Target = 0;			//水平位置控制归零
-				PitchPID.Target = 0;
-			}
-			else if (FlyMode == MODE_ALT)
-			{
-				HeightRatePID.Target = -50;	//强制降落
-				RollPID.Target = 0;			//水平位置控制归零
-				PitchPID.Target = 0;
-			}
-			else if (FlyMode == MODE_POS)
-			{
-				HeightRatePID.Target = -50;	//强制降落
-				RightRatePID.Target = 0;	//水平位置控制归零
-				ForwardRatePID.Target = 0;
-			}
-		}
-		
-		if (LaserWatchDog == 0)			//连续3秒激光返回错误，高度过高或激光失效
-		{
-			if (FlyMode == MODE_POS)	//如果是定点模式
-			{
-				FlightMission_Stop();
-				FlyMode = MODE_ALT;		//则自动切换到定高模式
-				RedefineHeightFlag = 1;
-			}
-		}
-		
-		/*OLED显示*/
-		OLED_Clear();
-		if (FlightMission_IsActive())	//自主任务状态优先显示
-		{
-			OLED_Printf(96, 0, OLED_8X16, "自动");
-		}
-		else if (FlyMode == MODE_STAB)	//显示飞行模式
-		{
-			OLED_Printf(96, 0, OLED_8X16, "自稳");
-		}
-		else if (FlyMode == MODE_ALT)
-		{
-			OLED_Printf(96, 0, OLED_8X16, "定高");
-		}
-		else if (FlyMode == MODE_POS)
-		{
-			OLED_Printf(96, 0, OLED_8X16, "定点");
-		}
-		OLED_Printf(0, 0, OLED_8X16, "%4.2fv", BatteryVoltage);				//显示电池电压
-		OLED_Printf(0, 16, OLED_8X16, "R:%+04.0f  P:%+04.0f", Roll, Pitch);	//显示横滚角，俯仰角
-		OLED_Printf(0, 32, OLED_8X16, "Y:%+04.0f  T:%+04d", Yaw, Throttle);	//显示偏航角，油门
-		if (FlightMission_IsActive())
-		{
-			OLED_Printf(0, 48, OLED_8X16, "H:%+04.0f %s", Height,
-						FlightMission_StateText());
-		}
-		else
-		{
-			OLED_Printf(0, 48, OLED_8X16, "H:%+06.0fcm ", Height);			//显示高度
-		}
-		OLED_Update();
-				
-		/*串口打印*/
-//		Serial_Printf("[plot,%f]\r\n", Plot1);				//调试时使用
-//		Serial_Printf("[plot,%f,%f]\r\n", Plot1, Plot2);
-//		Serial_Printf("[plot,%f,%f,%f]\r\n", Plot1, Plot2, Plot3);
-//		Serial_Printf("[plot,%f,%f,%f,%f]\r\n", Plot1, Plot2, Plot3, Plot4);
-	}
+
+/* Control ownership: only TIM1 changes run state, setpoints and core state.
+ * The foreground validates radio input and publishes a bounded mailbox.
+ * Factory protocol is unchanged. Extended telemetry is added separately. */
+static volatile uint8_t RcPending,EmergencyPending,SavePending,MaintenanceBusy;
+static volatile int8_t RcLH,RcLV,RcRH,RcRV;
+static volatile uint8_t RcKey;
+static uint32_t LastRcMs,LastBaroMs,LastMagMs;
+static volatile uint32_t RcReceived,LastRcReceivedMs,RcRxGapMax;
+static uint32_t RcApplyGapMax;
+static volatile uint8_t RcRxSeen;
+static uint8_t RcSeen,AttitudeSeeded,VerticalFault;
+static uint32_t VerticalFaultSince;
+static uint8_t LinkRequest[32],LinkReply[32];
+static uint8_t ExternalReply[32];
+static FL_ExternalJob_t ExternalJob;
+static volatile uint8_t ExternalPending,ExternalReplyPending,ExternalReplySource;
+static volatile uint8_t LinkPending,ReplyPending,ReplySource,SaveResultPending,SaveResultCode,SaveNeedsResult;
+static volatile uint16_t SaveSequence;
+static uint32_t LinkDrops,RadioReceived,RadioSent,RadioErrors,RateMs,AngleMs,VelocityMs;
+static uint8_t MagAccepted;
+static PID_t *Controllers[9]={&RollRatePID,&PitchRatePID,&YawRatePID,&RollPID,&PitchPID,&YawPID,&ForwardRatePID,&RightRatePID,&HeightRatePID};
+static const float FlowUnitToMps=0.00266493f;
+static uint8_t finite_value(float x) { return x==x && x>=-3.402823466e38f && x<=3.402823466e38f; }
+static uint32_t lock_irq(void) {
+    uint32_t mask=__get_PRIMASK();
+    __disable_irq();
+    __asm volatile ("" ::: "memory");
+    return mask;
+}
+static void unlock_irq(uint32_t mask) {
+    __asm volatile ("" ::: "memory");
+    __set_PRIMASK(mask);
+}
+static void motors_off(void) {
+    PWM1=PWM2=PWM3=PWM4=Throttle=0;
+    PWM_SetCompare1(0);PWM_SetCompare2(0);PWM_SetCompare3(0);PWM_SetCompare4(0);
+}
+static void reset_controllers(void) {
+    PID_Init(&RollRatePID);PID_Init(&PitchRatePID);PID_Init(&YawRatePID);
+    PID_Init(&RollPID);PID_Init(&PitchPID);PID_Init(&YawPID);
+    PID_Init(&ForwardRatePID);PID_Init(&RightRatePID);PID_Init(&HeightRatePID);
+    YawPID.Target=Yaw;
+}
+static void stop_flight(void) {
+    RcPending=0;
+    RunState=STATE_STOP;FC_StopMission();reset_controllers();motors_off();LH=LV=RH=RV=0;VerticalFault=0;
+}
+static uint8_t neutral(void) { return abs(LH)<=10 && abs(LV)<=10 && abs(RH)<=10 && abs(RV)<=10; }
+static void consume_remote(uint32_t now) {
+#if G9_BENCH_CAPTURE
+    (void)now;RcPending=0;stop_flight();return;
+#endif
+    uint8_t key;
+    if(MaintenanceBusy||Store_Busy) { RcPending=0;stop_flight();return; }
+    if(EmergencyPending) { EmergencyPending=0;RcPending=0;stop_flight();return; }
+    if(!RcPending) return;
+    if(RcSeen && (uint32_t)(now-LastRcMs)>RcApplyGapMax)RcApplyGapMax=(uint32_t)(now-LastRcMs);
+    LH=RcLH;LV=RcLV;RH=RcRH;RV=RcRV;key=RcKey;RcPending=0;LastRcMs=now;RcSeen=1;
+    if(key==2) { stop_flight();return; }
+    if(FC_State.mission_active && (abs(LH)>15||abs(LV)>15||abs(RH)>15||abs(RV)>15)) FC_StopMission();
+    if(VerticalFault && (abs(LV)>15||abs(RH)>15||abs(RV)>15)) VerticalFault=0;
+    if(key==1 && RunState==STATE_STOP && neutral() && BatteryVoltage>FC_Parameter(14)+.05f && Sensors.imu_ready && AttitudeSeeded &&
+       (FlyMode==MODE_STAB||FC_State.vertical_valid)) {
+        FC_StopMission();reset_controllers();UnderVoltageFlag=0;RunState=STATE_READY;
+    }
+    if(key==3) { FC_StopMission();if(FlyMode>MODE_STAB)--FlyMode;reset_controllers(); }
+    if(key==4) {
+        if(FlyMode==MODE_STAB) { FlyMode=MODE_ALT;reset_controllers(); }
+        else if(FlyMode==MODE_ALT && ModuleExist) { FlyMode=MODE_POS;reset_controllers(); }
+        else if(FlyMode==MODE_POS && RunState!=STATE_STOP && neutral()) {
+            if(FC_State.mission_active) FC_StopMission();
+            else if(FC_StartMission(now,BatteryVoltage<FC_Parameter(14)+.05f)) { reset_controllers();RunState=STATE_RUNNING; }
+        }
+    }
+    if(LV>10 && RunState==STATE_READY && BatteryVoltage>FC_Parameter(14)+.05f && AttitudeSeeded) {
+        reset_controllers();RunState=STATE_RUNNING;
+    }
+    /* Persistent trims are edited and saved ONLY while stopped. */
+    if(RunState==STATE_STOP && key>=5 && key<=8) {
+        if(key==5) PitchTrim+=.5f;if(key==6) PitchTrim-=.5f;
+        if(key==7) RollTrim+=.5f;if(key==8) RollTrim-=.5f;
+        if(PitchTrim>10)PitchTrim=10;if(PitchTrim<-10)PitchTrim=-10;
+        if(RollTrim>10)RollTrim=10;if(RollTrim<-10)RollTrim=-10;
+        SavePending=1;
+    }
+}
+static void targets(uint32_t now) {
+    uint32_t timeout=(uint32_t)FC_Parameter(16);
+    uint8_t connected=RcSeen && (uint32_t)(now-LastRcMs)<=timeout;
+    RemoteWatchDog=connected?(uint16_t)(timeout-(uint32_t)(now-LastRcMs)):0;
+    LaserWatchDog=FC_State.range_age_ms<120U?(uint16_t)(120U-FC_State.range_age_ms):0;
+    if(RunState!=STATE_RUNNING) return;
+    if(FlyMode==MODE_POS && !FC_State.horizontal_valid) {
+        /* Hold/Land remain active missions. Their zero velocity command is NOT
+           permission to close a velocity loop on an obsolete observation. */
+        PID_Init(&ForwardRatePID);PID_Init(&RightRatePID);
+        RollPID.Target=PitchPID.Target=0;
+    }
+    if(FlyMode!=MODE_STAB && !FC_State.vertical_valid && !VerticalFault) {
+        VerticalFault=1;VerticalFaultSince=now;FlyMode=MODE_STAB;FC_StopMission();PID_Init(&HeightRatePID);
+    }
+    if(VerticalFault) {
+        /* No valid height: never keep integrating a stale vertical measurement.
+           Bounded factory-style low-throttle fallback; pilot/STOP can override.
+           This cannot guarantee a soft landing without a height reference. */
+        LH=0;RollPID.Target=PitchPID.Target=0;Throttle=30;
+        if((uint32_t)(now-VerticalFaultSince)>=2000U)stop_flight();
+        return;
+    }
+    if(!connected || UnderVoltageFlag) {
+        FC_StopMission();LH=0;
+        RollPID.Target=PitchPID.Target=0;ForwardRatePID.Target=RightRatePID.Target=0;
+        HeightRatePID.Target=-15;
+        if(FlyMode==MODE_STAB || !FC_State.vertical_valid) { FlyMode=MODE_STAB;Throttle=30; }
+        if(!connected && FlyMode==MODE_STAB && (uint32_t)(now-LastRcMs)>=2500U)stop_flight();
+        return;
+    }
+    if(FC_State.mission_active) {
+        ForwardRatePID.Target=FC_State.command_forward/FlowUnitToMps;
+        RightRatePID.Target=FC_State.command_right/FlowUnitToMps;
+        HeightRatePID.Target=FC_State.command_climb*100;
+        YawPID.Target=FC_State.yaw_target*RAD_TO_DEG;
+    } else {
+        if(FlyMode==MODE_POS && !FC_State.horizontal_valid && Height>.12f*100) {
+            FlyMode=MODE_ALT;ForwardRatePID.Target=RightRatePID.Target=0;
+        }
+        if(FlyMode==MODE_STAB) { Throttle=LV<0?0:LV;RollPID.Target=RH*.2f;PitchPID.Target=-RV*.2f; }
+        else if(FlyMode==MODE_ALT) { HeightRatePID.Target=LV*.5f;RollPID.Target=RH*.2f;PitchPID.Target=-RV*.2f; }
+        else { HeightRatePID.Target=LV*.5f;RightRatePID.Target=RH*4;ForwardRatePID.Target=RV*4; }
+    }
+}
+static int16_t pwm_limit(float v) {
+    if(!finite_value(v)||v<0)return 0;if(v>100)return 100;return (int16_t)v;
+}
+static void rate_control(void) {
+#if G9_BENCH_CAPTURE
+    motors_off();return;
+#endif
+    float r,p,y;
+    if(RunState!=STATE_RUNNING) { motors_off();return; }
+    RollRatePID.Actual=gx;PitchRatePID.Actual=gy;YawRatePID.Actual=gz;
+    PID_Update(&RollRatePID,.002f);PID_Update(&PitchRatePID,.002f);PID_Update(&YawRatePID,.002f);
+    r=RollRatePID.Out+RollPID.Target*.1f;p=PitchRatePID.Out+PitchPID.Target*.1f;y=YawRatePID.Out;
+    if(Throttle>90)Throttle=90;if(Throttle<0)Throttle=0;
+    PWM1=pwm_limit(Throttle+r+p+y);PWM2=pwm_limit(Throttle-r+p-y);
+    PWM3=pwm_limit(Throttle+r-p-y);PWM4=pwm_limit(Throttle-r-p+y);
+    PWM_SetCompare1(PWM1);PWM_SetCompare2(PWM2);PWM_SetCompare3(PWM3);PWM_SetCompare4(PWM4);
+    G9_PID_Track(&RollRatePID,(PWM1-PWM2+PWM3-PWM4)*.25f-RollPID.Target*.1f,.002f);
+    G9_PID_Track(&PitchRatePID,(PWM1+PWM2-PWM3-PWM4)*.25f-PitchPID.Target*.1f,.002f);
+    G9_PID_Track(&YawRatePID,(PWM1-PWM2-PWM3+PWM4)*.25f,.002f);
+}
+static void attitude_control(void) {
+    if(!AttitudeSeeded) return;
+    if(!FC_Attitude(ax,ay,az,gx*DEG_TO_RAD,gy*DEG_TO_RAD,gz*DEG_TO_RAD,.004f)) { stop_flight();return; }
+    Roll=FC_State.roll*RAD_TO_DEG;Pitch=FC_State.pitch*RAD_TO_DEG;Yaw=FC_State.yaw*RAD_TO_DEG;
+    if(fabsf(Roll)>70 || fabsf(Pitch)>70) { stop_flight();return; }
+    if(RunState!=STATE_RUNNING) return;
+    RollPID.Actual=Roll+RollTrim;PitchPID.Actual=Pitch+PitchTrim;YawPID.Actual=Yaw;
+    if(YawPID.Target-YawPID.Actual<-180)YawPID.Actual-=360;
+    if(YawPID.Target-YawPID.Actual>180)YawPID.Actual+=360;
+    PID_Update(&RollPID,.004f);PID_Update(&PitchPID,.004f);PID_Update(&YawPID,.004f);
+    RollRatePID.Target=RollPID.Out;PitchRatePID.Target=PitchPID.Out;YawRatePID.Target=YawPID.Out;
+    if(!FC_State.mission_active) YawPID.Target+=LH*1.8f*.004f;
+    if(YawPID.Target>180)YawPID.Target-=360;if(YawPID.Target<-180)YawPID.Target+=360;
+}
+static void apply_controller_gains(void) {
+    for(uint16_t i=0;i<9;++i) {
+        Controllers[i]->Kp=FC_Parameter((uint16_t)(96+i*3));Controllers[i]->Ki=FC_Parameter((uint16_t)(97+i*3));Controllers[i]->Kd=FC_Parameter((uint16_t)(98+i*3));
+    }
+    reset_controllers();
+}
+static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
+#if G9_BENCH_CAPTURE
+    if(command!=0)return 7;
+#endif
+    uint32_t now=FlightMillis;
+    switch(command) {
+    case 0: stop_flight();return 0;
+    case 1:
+        if(RunState!=STATE_STOP||!RcSeen||!neutral()||(uint32_t)(now-LastRcMs)>(uint32_t)FC_Parameter(16)||
+           BatteryVoltage<=FC_Parameter(14)+.05f||!AttitudeSeeded||!Sensors.imu_ready||!FC_State.vertical_valid)return 7;
+        FC_StopMission();reset_controllers();UnderVoltageFlag=0;RunState=STATE_READY;return 0;
+    case 2:
+        if(RunState==STATE_STOP||!ModuleExist||!neutral()||!RcSeen||(uint32_t)(now-LastRcMs)>(uint32_t)FC_Parameter(16))return 7;
+        if(!FC_StartMission(now,BatteryVoltage<FC_Parameter(14)+.05f))return 7;
+        FlyMode=MODE_POS;reset_controllers();RunState=STATE_RUNNING;return 0;
+    case 3: FC_StopMission();return 0;
+    case 4:
+        if(RunState!=STATE_RUNNING||!FC_Land(now))return 7;
+        FlyMode=FC_State.horizontal_valid?MODE_POS:MODE_ALT;RollPID.Target=PitchPID.Target=0;return 0;
+    case 5:
+        if(RunState!=STATE_STOP||SavePending||Store_Busy)return 6;
+        SaveSequence=sequence;SaveNeedsResult=1;SavePending=1;return 9;
+    case 6:
+        if(RunState!=STATE_STOP||!FC_ApplyParameters())return 5;
+        AttitudeSeeded=0;
+        apply_controller_gains();return 0;
+    case 7: FC_DiscardParameters();return 0;
+    default:return 5;
+    }
+}
+static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t payload[18],uint8_t *length,uint32_t *sample_ms) {
+    static Telemetry_t t;
+    t.core=FC_State;t.now=FlightMillis;t.imu_ms=Sensors.imu_ms;t.attitude_ms=AngleMs;
+    if(group==52 || group==35 || group==36)return Telemetry_Pack(group,&t,payload,length,sample_ms);
+    if(group==51)FC_NavigationDiagnostics(t.now,&t.navigation);
+    t.mag_ms=Sensors.mag_ms;t.baro_ms=Sensors.baro_ms;t.flow_ms=Sensors.flow_ms;t.rate_ms=RateMs;t.velocity_ms=VelocityMs;
+    t.sensor_ready=(Sensors.imu_ready?1U:0U)|(Sensors.range_ready?2U:0U)|(Sensors.flow_ready?4U:0U)|(Sensors.baro_ready?8U:0U)|(Sensors.mag_ready?16U:0U);
+    t.sensor_seen=Sensors.sample_seen;t.sensor_ms[0]=Sensors.imu_ms;t.sensor_ms[1]=Sensors.range_ms;
+    t.sensor_ms[2]=Sensors.flow_ms;t.sensor_ms[3]=Sensors.baro_ms;t.sensor_ms[4]=Sensors.mag_ms;
+    t.flow_interval_ms=Sensors.flow_interval_ms;t.imu_misses=Sensors.imu_misses;t.flow_resyncs=Sensors.flow_resyncs;
+    t.run_state=RunState;t.fly_mode=FlyMode;t.rc_age=RcSeen?(uint32_t)(FlightMillis-LastRcMs):0xffffffffUL;
+    t.rc_received=RcReceived;
+    t.rc_rx_gap_max=RcRxSeen?RcRxGapMax:0xffffffffUL;
+    if(RcRxSeen && (uint32_t)(FlightMillis-LastRcReceivedMs)>t.rc_rx_gap_max)t.rc_rx_gap_max=(uint32_t)(FlightMillis-LastRcReceivedMs);
+    t.rc_apply_gap_max=RcSeen?RcApplyGapMax:0xffffffffUL;
+    if(RcSeen && t.rc_age>t.rc_apply_gap_max)t.rc_apply_gap_max=t.rc_age;
+    t.stack_free_bytes=Perf.stack_free_bytes;t.stack_size_bytes=Perf.stack_size_bytes;
+    t.resource_flags=(uint16_t)(Perf.stack_flags|(RcRxSeen?256U:0U)|(RcSeen?512U:0U));
+    t.interval_max_cycles=Perf.interval_max_cycles;
+    for(unsigned i=0;i<8;++i)t.phase_cycles[i]=Perf.phase_max_cycles[i];
+    t.battery=BatteryVoltage;t.irq_cycles=Perf.last_cycles;t.irq_max_cycles=Perf.max_cycles;t.overruns=Perf.overruns;t.bus_errors=Sensors.bus_errors;
+    t.rx_packets=RadioReceived;t.tx_packets=RadioSent;t.radio_errors=RadioErrors;t.serial_errors=Serial_Errors+Serial_TxErrors;
+    t.queue_drops=LinkDrops;t.serial_drops=Serial_RxDropped;t.revision=FC_ConfigurationRevision();t.shutter=Sensors.shutter;
+    t.flags=(FC_State.horizontal_valid?1U:0U)|(FC_State.vertical_valid?2U:0U)|(FC_Parameter(11)!=0?4U:0U)|
+        (FC_Parameter(19)!=0?8U:0U)|(FC_Parameter(20)!=0?16U:0U)|(FC_State.range_age_ms<=120?32U:0U)|
+        (MagAccepted?64U:0U)|(FC_State.mission_active?256U:0U)|(AttitudeSeeded?512U:0U);
+    t.imu[0]=Sensors.ax;t.imu[1]=Sensors.ay;t.imu[2]=Sensors.az;t.imu[3]=Sensors.gx;t.imu[4]=Sensors.gy;t.imu[5]=Sensors.gz;
+    t.mag[0]=Sensors.mx;t.mag[1]=Sensors.my;t.mag[2]=Sensors.mz;
+    t.pwm[0]=PWM1;t.pwm[1]=PWM2;t.pwm[2]=PWM3;t.pwm[3]=PWM4;t.throttle=HeightRatePID.Out;
+    t.gyro[0]=gx;t.gyro[1]=gy;t.gyro[2]=gz;t.acceleration[0]=ax;t.acceleration[1]=ay;t.acceleration[2]=az;
+    t.mag_norm=FC_Parameter(12);t.declination=FC_Parameter(13);t.mag_flags=(FC_Parameter(11)!=0?2U:0U)|(MagAccepted?1U:0U);
+    for(uint16_t i=0;i<3;++i) {
+        t.mag_calibrated[i]=0;
+        if(group==42)for(uint16_t j=0;j<3;++j)t.mag_calibrated[i]+=FC_Parameter((uint16_t)(67+i*3+j))*((float)t.mag[j]-FC_Parameter((uint16_t)(64+j)));
+        PID_t *rate=Controllers[i],*angle=Controllers[i+3],*velocity=Controllers[i+6];
+        t.rates[i*3]=rate->Target;t.rates[i*3+1]=rate->Actual;t.rates[i*3+2]=rate->Out;
+        t.angles[i*3]=angle->Target;t.angles[i*3+1]=angle->Actual;t.angles[i*3+2]=angle->Out;
+        float unit=i==2?.01f:FlowUnitToMps;
+        t.velocities[i*3]=velocity->Target*unit;t.velocities[i*3+1]=velocity->Actual*unit;t.velocities[i*3+2]=velocity->Out;
+    }
+    t.squal=Sensors.quality;t.observation=Sensors.observation;t.motion=Sensors.motion;t.dx=Sensors.dx;t.dy=Sensors.dy;
+    t.pressure=Sensors.pressure;t.temperature=Sensors.temperature;t.baro_height=BaroHeight*.01f;t.range=Sensors.range_m;
+    return Telemetry_Pack(group,&t,payload,length,sample_ms);
+}
+static void receive_link(const uint8_t packet[32],uint8_t source) {
+    uint32_t mask=lock_irq();
+    /* An unsent external reply owns only its own slot. Ordinary commands
+     * (especially STOP) may still run and use the normal reply slot. */
+    if(LinkPending||ReplyPending||(ExternalReplyPending&&packet[2]==9))++LinkDrops;
+    else {memcpy(LinkRequest,packet,32);LinkPending=source;}
+    unlock_irq(mask);
+}
+static void link_foreground(uint32_t now) {
+    uint8_t tx=NRF24L01_SendPoll(now),byte,packet[32];
+    if(tx==1)++RadioSent;else if(tx)++RadioErrors;
+    if(ReplyPending||ExternalReplyPending) {
+        uint8_t normal=ReplyPending!=0,source=normal?ReplySource:ExternalReplySource,sent=0;
+        uint8_t *reply=normal?LinkReply:ExternalReply;
+        if(source==1) {if(Serial_TryWrite(reply,32))sent=1;}
+        else if(!NRF24L01_IsBusy()) {
+            memcpy(NRF24L01_TxAddress,source==3?NRF24L01_PcAddress:NRF24L01_RxAddress,5);
+            memcpy(NRF24L01_TxPacket,reply,32);if(NRF24L01_SendStart(now))sent=1;
+        }
+        if(sent){if(normal)ReplyPending=0;else ExternalReplyPending=0;}
+    }
+    for(unsigned i=0;i<64&&Serial_ReadRaw(&byte);++i)if(FL_ReceiveByte(byte,packet))receive_link(packet,1);
+}
+static void link_tick(uint32_t now) {
+    if(SaveResultPending) {FL_Complete(SaveSequence,SaveResultCode,now);SaveResultPending=0;}
+    if(LinkPending&&!ReplyPending&&!MaintenanceBusy&&!Store_Busy) {
+        uint8_t source=LinkPending;
+        if(FC_NavigationActive()&&LinkRequest[2]==9){
+            uint8_t admission=FL_BeginExternal(LinkRequest,LinkReply,&ExternalJob,now);
+            if(admission==FL_EXTERNAL_REPLY){ReplySource=source;ReplyPending=1;}
+            else if(admission==FL_EXTERNAL_EXECUTE){
+                if(FC_NavigationExternal(ExternalJob.x,ExternalJob.y,ExternalJob.height,ExternalJob.variance,ExternalJob.sample_ms,ExternalJob.token))ExternalPending=source;
+                else if(FL_CompleteExternal(ExternalJob.token,0,LinkReply,now)){ReplySource=source;ReplyPending=1;}
+            }
+        }else if(FL_ProcessOn(LinkRequest,LinkReply,now,RunState==STATE_STOP,source)) {ReplySource=source;ReplyPending=1;}
+        LinkPending=0;
+    }
+}
+static void stream_foreground(uint32_t now){
+    if(LinkPending||ReplyPending||ExternalReplyPending||MaintenanceBusy||Store_Busy)return;
+    uint32_t mask=lock_irq();
+    uint8_t source=FL_StreamTake();
+    unlock_irq(mask);
+    if(!source)return;
+    uint8_t packet[32];
+    FL_StreamEncode(packet);
+    if(source==1){
+        if(!Serial_TryWrite(packet,32))++LinkDrops;
+    }else{
+        /* Respect the RC reply and keep the receiver open around its next 100 ms slot. */
+        uint32_t age=now-LastRcReceivedMs;
+        if(NRF24L01_IsBusy() || (RcRxSeen && age>=96 && age<=101)){++LinkDrops;return;}
+        memcpy(NRF24L01_TxAddress,NRF24L01_PcAddress,5);
+        memcpy(NRF24L01_TxPacket,packet,32);
+        if(!NRF24L01_SendStart(now))++LinkDrops;
+    }
+}
+static void external_tick(uint32_t now){
+    uint8_t accepted;
+    if(!ExternalPending||ExternalReplyPending||!FC_NavigationExternalResult(ExternalJob.token,&accepted))return;
+    if(FL_CompleteExternal(ExternalJob.token,accepted,ExternalReply,now)){
+        if(accepted&&ExternalJob.heading)FC_Heading(ExternalJob.yaw,.04f,.04f);
+        ExternalReplySource=ExternalPending;ExternalReplyPending=1;
+    }
+    ExternalPending=0;
+}
+static __attribute__((noinline)) void navigation_foreground(void){
+    uint32_t mask=lock_irq();uint8_t begin=FC_NavigationBegin(FlightMillis);unlock_irq(mask);
+    if(begin){
+        FC_NavigationCompute(); // TIM1 may preempt every phase, including fuse.
+        mask=lock_irq();FC_NavigationFinish(FlightMillis);unlock_irq(mask);
+    }
 }
 
-/*定时中断，1ms执行一次*/
-void TIM1_UP_IRQHandler(void)
-{
-	static float a_forward, a_right, a_down;
-	static uint16_t Count;
-	if (TIM_GetITStatus(TIM1, TIM_IT_Update) == SET)
-	{
-		TIM_ClearITPendingBit(TIM1, TIM_IT_Update);
-		
-		LED_Tick();		//LED定时驱动
-		Key_Tick();		//按键定时驱动
-		
-		/*调试模式判断*/
-		if (DebugFlag)
-		{
-			DebugMode_Tick();		//调试定时驱动
-			return;		//调试模式时不执行后续代码
-		}
-		
-		/*遥控器断连监测*/
-		/*RemoteWatchDog是一个递减计数器，每ms自减1*/
-		/*收到遥控数据后置为3000（喂狗），递减到0时，说明遥控器断连*/
-		if (RemoteWatchDog > 0)
-		{
-			RemoteWatchDog --;
-		}
-		
-		/*激光超过测距范围监测*/
-		/*LaserWatchDog是一个递减计数器，每ms自减1*/
-		/*正确读取激光数据后置为3000（喂狗），递减到0时，说明激光失效*/
-		if (FlyMode == MODE_POS)		//只有在定点模式下才执行
-		{
-			if (LaserWatchDog > 0)
-			{
-				LaserWatchDog --;
-			}
-		}
-		
-		/*电池欠压监测*/
-		static uint16_t UnderVoltageCount;
-		if (BatteryVoltage < UNDER_VOLTAGE_THRESHOLD)	//电池电压低于设定阈值
-		{
-			UnderVoltageCount ++;
-			if (UnderVoltageCount > 1000)	//连续1000ms欠压，避免误判
-			{
-				UnderVoltageCount = 0;
-				UnderVoltageFlag = 1;		//置欠压标志位为1
-			}
-		}
-		else								//偶发欠压
-		{
-			UnderVoltageCount = 0;			//重置计数
-		}
-		
-		/*中断计数器*/
-		/*Count在每次进中断后自增，并在0~7之间，不断循环*/
-		/*根据Count值，进入以下不同的if分支*/
-		/*不同if分支会错开进入，避免单次中断时间过长*/
-		Count ++;
-		Count %= 8;
-				
-		if (Count % 2 == 0)					//Count为0/2/4/6时进入if，即2ms, 500Hz
-		{
-			/*读取加速度计陀螺仪原始数据*/
-			QMI8658_GetData(&AX, &AY, &AZ, &GX, &GY, &GZ);
-			
-			/*减去零偏*/
-			AX -= AXOffset;
-			AY -= AYOffset;
-			AZ -= AZOffset;
-			GX -= GXOffset;
-			GY -= GYOffset;
-			GZ -= GZOffset;
-			
-			/*坐标系转换，同时缩放数据*/
-			/*传感器坐标的Y轴，为机体坐标系的X轴*/
-			/*传感器坐标的X轴，为机体坐标系的Y轴*/
-			/*传感器坐标的Z轴，为机体坐标系的Z轴*/
-			ax = -AY / 32768.0f * 16.0f;		//机体坐标系下的ax，单位：g
-			ay = -AX / 32768.0f * 16.0f;		//机体坐标系下的ay，单位：g
-			az = AZ / 32768.0f * 16.0f;			//机体坐标系下的az，单位：g
-			gx = GY / 32768.0f * 2048.0f;		//机体坐标系下的gx，单位：°/s
-			gy = GX / 32768.0f * 2048.0f;		//机体坐标系下的gy，单位：°/s
-			gz = -GZ / 32768.0f * 2048.0f;		//机体坐标系下的gz，单位：°/s
-			
-			/*姿态初始化*/
-			if (IMUFlag)
-			{
-				IMUFlag = 0;
-				IMU_InitQuaternion(ax, ay, az);		//用加速度计初始化一次姿态四元数
-			}
-			
-			if (RunState == STATE_RUNNING)			//处于工作状态时
-			{
-				/*角速度PID控制（内环）*/
-				RollRatePID.Actual = gx;			//横滚角速度实际值为gx
-				PitchRatePID.Actual = gy;			//俯仰角速度实际值为gy
-				YawRatePID.Actual = gz;				//偏航角速度实际值为gz
-				
-				PID_Update(&RollRatePID, 0.002f);	//横滚角速度PID计算
-				PID_Update(&PitchRatePID, 0.002f);	//俯仰角速度PID计算
-				PID_Update(&YawRatePID, 0.002f);	//偏航角速度PID计算
-				
-				/*PID前馈*/
-				/*将外环的目标值乘一个系数后，直接作用到内环的输出值，可以加快系统响应速度*/
-				RollRatePID.Out += RollPID.Target * 0.1f;
-				PitchRatePID.Out += PitchPID.Target * 0.1f;
-				
-				/*油门限幅*/
-				if (Throttle > 90) {Throttle = 90;}	//油门最大限制为90
-				
-				/*PID输出*/
-				/*油门为四个PWM的基础，3个PID输出值在这个基础上进行调整，进而控制姿态*/
-				/*RollRatePID.Out 调整PWM1、PWM3和PWM2、PWM4，来控制横滚*/
-				/*PitchRatePID.Out调整PWM1、PWM2和PWM3、PWM4，来控制俯仰*/
-				/*YawRatePID.Out  调整PWM1、PWM4和PWM2、PWM3，来控制偏航*/
-				PWM1 = Throttle + RollRatePID.Out + PitchRatePID.Out + YawRatePID.Out;
-				PWM2 = Throttle - RollRatePID.Out + PitchRatePID.Out - YawRatePID.Out;
-				PWM3 = Throttle + RollRatePID.Out - PitchRatePID.Out - YawRatePID.Out;
-				PWM4 = Throttle - RollRatePID.Out - PitchRatePID.Out + YawRatePID.Out;
-				
-				/*PWM限幅*/
-				if (PWM1 < 0) {PWM1 = 0;} else if (PWM1 > 100) {PWM1 = 100;}
-				if (PWM2 < 0) {PWM2 = 0;} else if (PWM2 > 100) {PWM2 = 100;}
-				if (PWM3 < 0) {PWM3 = 0;} else if (PWM3 > 100) {PWM3 = 100;}
-				if (PWM4 < 0) {PWM4 = 0;} else if (PWM4 > 100) {PWM4 = 100;}
-				
-				/*PWM分别输出到4个电机*/
-				PWM_SetCompare1(PWM1);
-				PWM_SetCompare2(PWM2);
-				PWM_SetCompare3(PWM3);
-				PWM_SetCompare4(PWM4);
-			}
-			else		//不处于工作状态时
-			{
-				/*PWM输出0，电机停转*/
-				PWM_SetCompare1(0);
-				PWM_SetCompare2(0);
-				PWM_SetCompare3(0);
-				PWM_SetCompare4(0);
-			}
-		}
-		
-		if (Count % 4 == 1)					//Count为1/5时进入if，即4ms, 250Hz
-		{
-			/*执行6轴姿态解析，得到欧拉角*/
-			IMU_6Axis_Gyro_Acc(ax, ay, az, gx, gy, gz, &Roll, &Pitch, &Yaw, 0.004f);
-			
-			/*四轴角度超过-70°~70°的范围，倾斜过大，自动停止*/
-			if (Roll < -70.0f || Roll > 70.0f || Pitch < -70.0f || Pitch > 70.0f)
-			{
-				RunState = STATE_STOP;		//切换到停止状态
-			}
-			
-			/*降落自动停机判定*/
-			static uint8_t PWM1ZeroCount, PWM2ZeroCount, PWM3ZeroCount, PWM4ZeroCount;
-			if (PWM1 == 0) {if (PWM1ZeroCount < 100) PWM1ZeroCount ++;} else {PWM1ZeroCount = 0;}	//PWM为0时计数
-			if (PWM2 == 0) {if (PWM2ZeroCount < 100) PWM2ZeroCount ++;} else {PWM2ZeroCount = 0;}
-			if (PWM3 == 0) {if (PWM3ZeroCount < 100) PWM3ZeroCount ++;} else {PWM3ZeroCount = 0;}
-			if (PWM4 == 0) {if (PWM4ZeroCount < 100) PWM4ZeroCount ++;} else {PWM4ZeroCount = 0;}
-			
-			/*左摇杆下拉，且四个PWM持续100次为0，则判定四轴已落地，自动停止*/
-			if (HeightRatePID.Target < -20.0f 
-				&& PWM1ZeroCount == 100 && PWM2ZeroCount == 100
-				&& PWM3ZeroCount == 100 && PWM4ZeroCount == 100)
-			{
-				RunState = STATE_STOP;		//切换到停止状态
-			}
-			
-			if (RunState == STATE_RUNNING)		//处于工作状态时
-			{
-				/*角度PID控制（外环）*/
-				RollPID.Actual = Roll + RollTrim;		//横滚角度实际值为Roll，加上横滚微调
-				PitchPID.Actual = Pitch + PitchTrim;	//俯仰角度实际值为Pitch，加上俯仰微调
-				YawPID.Actual = Yaw;					//偏航角度实际值为Yaw
-				
-				/*偏航越界衔接*/
-				/*因为偏航角度的范围是-180~180，而四轴可能连续偏航旋转，这会出现从-180到180的角度跳跃问题*/
-				/*因此要进行以下操作，避免角度跳跃*/
-				if (YawPID.Target - YawPID.Actual < -180.0f)	//当目标值和实际值之差小于-180时
-				{
-					YawPID.Actual -= 360.0f;					//实际值整体减去一圈
-				}
-				if (YawPID.Target - YawPID.Actual > 180.0f)		//当目标值和实际值之差大于180时
-				{
-					YawPID.Actual += 360.0f;					//实际值整体加上一圈
-				}
-				
-				PID_Update(&RollPID, 0.004f);		//横滚角度PID计算
-				PID_Update(&PitchPID, 0.004f);		//俯仰角度PID计算
-				PID_Update(&YawPID, 0.004f);		//偏航角度PID计算
-				
-				/*外环的输出值赋值给内环的目标值，构成串级PID*/
-				RollRatePID.Target = RollPID.Out;	//横滚角度PID输出值，给横滚角速度PID目标值
-				PitchRatePID.Target = PitchPID.Out;	//俯仰角度PID输出值，给俯仰角速度PID目标值
-				YawRatePID.Target = YawPID.Out;		//偏航角度PID输出值，给偏航角速度PID目标值
-				
-				/*偏航目标值累加；自主任务期间锁住航向*/
-				if (!FlightMission_IsActive())
-				{
-					YawPID.Target += LH / 100.0f * 180.0f * 0.004f;	//根据左摇杆横向值，控制偏航目标值累加，实现自转
-				}
-				
-				/*越界处理*/
-				if (YawPID.Target > 180.0f) {YawPID.Target = -180.0f;}
-				if (YawPID.Target < -180.0f) {YawPID.Target = 180.0f;}
-			}
-		}
-		
-		if (Count == 3)						//Count为3时进入if，即8ms, 125Hz
-		{
-			if (FlyMode == MODE_ALT || FlyMode == MODE_POS)		//定高模式或定点模式时执行
-			{
-				/*重复的计算放在前面统一执行*/
-				float SinRoll = sinf(Roll * DEG_TO_RAD);
-				float CosRoll = cosf(Roll * DEG_TO_RAD);
-				float SinPitch = sinf(Pitch * DEG_TO_RAD);
-				float CosPitch = cosf(Pitch * DEG_TO_RAD);
-				
-				/*根据加速度计和欧拉角，计算得到向前、向右和向下的加速度*/
-				/*计算后加速度，不受四轴倾角影响*/
-				a_forward = ax * CosPitch + ay * SinRoll * SinPitch + az * CosRoll * SinPitch;
-				a_right = ay * CosRoll - az * SinRoll;
-				a_down = -ax * SinPitch + ay * CosPitch * SinRoll + az * CosPitch * CosRoll;
-				
-				/*加速度数据处理，处理后的单位是cm/s^2*/
-				a_forward = a_forward * 9.8f * 100.0f;
-				a_right = a_right * 9.8f * 100.0f;
-				a_down = (a_down - 1.0f) * 9.8f * 100.0f;
-				
-				if (FlyMode == MODE_ALT)		//处于定高模式时
-				{
-					/*读取气压计原始数据*/
-					SPA06_GetData(&BaroPress, &BaroTemp);
-					
-					/*根据气压->海拔公式，得到当前气压对应的海拔高度，单位为m*/
-					BaroAlt = 44330.0f * (1.0f - powf(BaroPress / 101325.0f, 1.0f / 5.255f));
-					
-					/*气压计初始化*/
-					if (BaroFlag)
-					{
-						BaroAltOffset = BaroAlt;	//将当前海拔高度设置为零偏，即认为当前相对高度为0
-						BaroFlag = 0;
-					}
-					
-					if (BaroAltOffset > -999.0f)	//零偏大于-999时才执行，避免气压高度未初始化
-					{
-						/*得到气压计的相对高度，单位转换为cm*/
-						BaroHeight = (BaroAlt - BaroAltOffset) * 100.0f;
-					}
-					
-					Height = BaroHeight;			//定高模式时高度是气压计高度
-				}
-				else if (FlyMode == MODE_POS)		//处于定点模式时
-				{
-					/*读取激光测距原始数据*/
-					float LaserHeightTemp = VL53L1X_GetData();
-					
-					if (LaserHeightTemp != -1)		//如果正确读取了激光数据
-					{
-						LaserWatchDog = 3000;		//喂狗
-						
-						/*得到激光测距的高度，单位转换为cm*/
-						LaserHeight =  LaserHeightTemp / 10.0f;
-					}
-					
-					Height = LaserHeight;			//定点模式时高度是激光高度
-				}
-				
-				/*重定高度*/
-				if (RedefineHeightFlag)
-				{
-					RedefineHeightFlag = 0;
-					DownPos = Height;				//当前向下的位置（高度），设置为传感器高度
-				}
-				
-				/*使用3阶互补滤波，融合加速度计积分高度和传感器实测高度，得到稳定且响应迅速的高度*/
-				float Error = Height - DownPos;		//传感器高度减去修正后的向下位置，为误差
-				
-				if (Error > 10.0f) {Error = 10.0f;}	//误差限幅
-				else if (Error < -10.0f) {Error = -10.0f;}
-				
-				DownAccCor += 0.01f * Error;		//误差乘一个系数，累加后作为向下加速度的修正
-				DownAcc = a_down + DownAccCor;		//修正加速度计的向下加速度
-				
-				DownVel += DownAcc * 0.008f;		//加速度累加，得到预测的向下速度
-				DownVel += 0.02f * Error;			//误差乘一个系数，作为向下速度的修正
-				
-				DownPos += DownVel * 0.008f;		//速度累加，得到预测的向下位置
-				DownPos += 0.04f * Error;			//误差乘一个系数，作为向下位置的修正
-				
-				if (RunState == STATE_RUNNING)		//处于工作状态时
-				{
-					/*高度速度（向下速度）PID控制*/
-					HeightRatePID.Actual = DownVel;			//高度速度实际值为DownVel
-					PID_Update(&HeightRatePID, 0.008f);		//高度速度PID计算
-					Throttle = HeightRatePID.Out;			//高度速度PID输出值作用于油门，自动控制油门，定高
-				}
-			}
-		}
-		
-		if (Count == 7)						//Count为7时进入if，即8ms, 125Hz
-		{
-			if (FlyMode == MODE_POS)		//处于定点模式时
-			{
-				/*读取光流原始数据*/
-				PAA3905_GetData(&DeltaX, &DeltaY);
-				FlowSqual = PAA3905_ReadReg(PAA3905_SQUAL);
-				
-				/*光流原始数据中值滤波*/
-				static float DeltaXBuffer[3], DeltaYBuffer[3];
-				DeltaX = MedianFilter(DeltaXBuffer, 3, DeltaX);
-				DeltaY = MedianFilter(DeltaYBuffer, 3, DeltaY);
-				
-				/*陀螺仪角速度移相*/
-				/*因为光流数据慢于陀螺仪数据，所以要适当延迟陀螺仪数据以对齐光流数据*/
-				#define DELAY_N				6
-				static float gxBuffer[DELAY_N], gyBuffer[DELAY_N];
-				float gxDelay = Shifter(gxBuffer, DELAY_N, gx);
-				float gyDelay = Shifter(gyBuffer, DELAY_N, gy);
-				
-				/*使用陀螺仪角度上对光流速度进行旋转补偿*/
-				/*旋转补偿后，可以一定程度上消除旋转引起的假光流*/
-				float ForwardFlow = - DeltaX - gyDelay * 0.10f;
-				float RightFlow = - DeltaY - (-gxDelay * 0.10f);
-				
-				/*对旋转补偿后的光流速度进行低通滤波*/
-				static float ForwardFlowLPF, RightFlowLPF;
-				ForwardFlowLPF += 0.1f * (ForwardFlow - ForwardFlowLPF);
-				RightFlowLPF += 0.1f * (RightFlow - RightFlowLPF);
-				
-				/*对激光高度进行中值滤波和低通滤波*/
-				static float LaserBuffer[3];
-				float LaserHeightMF = MedianFilter(LaserBuffer, 3, LaserHeight);
-				static float LaserHeightLPF;
-				LaserHeightLPF += 0.1f * (LaserHeightMF - LaserHeightLPF);
-				
-				/*对旋转补偿后的光流速度进行高度补偿*/
-				float ForwardFlowVel = ForwardFlowLPF * LaserHeightLPF;
-				float RightFlowVel = RightFlowLPF * LaserHeightLPF;
-								
-				/*加速度积分得到的速度与补偿后的光流速度进行互补滤波融合*/
-				float ForwardError = ForwardFlowVel - ForwardVel;		//光流向前速度减去修正后的向前速度，为误差
-				
-				ForwardAccCor += 0.01f * ForwardError;					//误差乘一个系数，累加后作为向前加速度的修正
-				ForwardAcc = - a_forward * 2.5f + ForwardAccCor;		//修正加速度计的向前加速度
-				
-				ForwardVel += ForwardAcc * 0.008f;						//加速度累加，得到预测的向前速度
-				ForwardVel += 0.02f * ForwardError;						//误差乘一个系数，作为向前速度的修正
-				
-				float RightError = RightFlowVel - RightVel;				//光流向右速度减去修正后的向右速度，为误差
-				
-				RightAccCor += 0.01f * RightError;						//误差乘一个系数，累加后作为向右加速度的修正
-				RightAcc = - a_right * 2.5f + RightAccCor;				//修正加速度计的向右加速度
-				
-				RightVel += RightAcc * 0.008f;							//加速度累加，得到预测的向右速度
-				RightVel += 0.02f * RightError;							//误差乘一个系数，作为向右速度的修正
-
-				/* 自主任务：用光流速度积分位置，再输出原速度环的速度目标 */
-				if (RunState == STATE_RUNNING && RemoteWatchDog > 0 &&
-					LaserWatchDog > 0 && UnderVoltageFlag == 0)
-				{
-					uint8_t FlowValid = FlowSqual >= FLIGHT_FLOW_MIN_SQUAL;
-					/*
-					 * 任务层使用 cm/s；原速度环和 ForwardVel/RightVel
-					 * 使用光流处理链内部单位，换算只在交界处做一次。
-					 */
-					FlightMission_Update(
-						FlightMission_FlowToCmS(ForwardVel),
-						FlightMission_FlowToCmS(RightVel),
-						Height, FlowValid, 0.008f);
-				}
-				else
-				{
-					FlightMission_Stop();
-				}
-
-				if (FlightMission_IsActive())
-				{
-					ForwardRatePID.Target =
-						FlightMission_CmSToFlow(FlightMission.commandForward);
-					RightRatePID.Target =
-						FlightMission_CmSToFlow(FlightMission.commandRight);
-					HeightRatePID.Target = FlightMission.commandHeight;
-				}
-				
-				if (RunState == STATE_RUNNING)		//处于工作状态时
-				{
-					/*向前速度PID控制*/
-					ForwardRatePID.Actual = ForwardVel;			//向前速度实际值为ForwardVel
-					PID_Update(&ForwardRatePID, 0.008f);		//向前速度PID计算
-					PitchPID.Target = -ForwardRatePID.Out;		//向前速度PID输出值作用于俯仰目标值
-					
-					/*向右速度PID控制*/
-					RightRatePID.Actual = RightVel;				//向右速度实际值为RightVel
-					PID_Update(&RightRatePID, 0.008f);			//向右速度PID计算
-					RollPID.Target = RightRatePID.Out;			//向右速度PID输出值作用于横滚目标值
-				}
-			}
-		}
-		
-		/*定时中断超时判断*/
-		/*进中断后，立刻清除了Update标志位，如果中断退出前此标志位又置1了，说明中断执行时间过长，需要优化程序*/
-		if (TIM_GetITStatus(TIM1, TIM_IT_Update) == SET)
-		{
-			TIM_ClearITPendingBit(TIM1, TIM_IT_Update);
-			
-			/*中断超时执行的操作，在调试时可以执行以下代码，方便观察中断是否超时*/
-//			PWM_SetCompare1(0);			//电机停转
-//			PWM_SetCompare2(0);
-//			PWM_SetCompare3(0);
-//			PWM_SetCompare4(0);
-//			while (1)					//死循环
-//			{
-//				LED_Set(1, LED_ON);		//LED1闪烁
-//				Delay_ms(100);
-//				LED_Set(1, LED_OFF);
-//				Delay_ms(100);
-//			}
-		}
-		
-		/*获取当前中断执行时间，和过往期间的最大值*/
-		/*在调试时，可以显示TimerCount和TimerCountMax，了解中断执行时间*/
-		TimerCount = TIM_GetCounter(TIM1);		//获取当前计数器的值
-		if (TimerCount > TimerCountMax)			//如果大于最大值
-		{
-			TimerCountMax = TimerCount;			//则当前值是最大值
-		}
-	}
+/* Do not keep startup's configuration and journal temporaries on the
+ * foreground stack for the lifetime of the control interrupt. */
+static __attribute__((noinline)) void flight_initialize(void) {
+    Perf_Init();PWM_Init();motors_off();OLED_Init();LED_Init();Key_Init();AD_Init();
+    NRF24L01_Init();Serial_Init(G9_BENCH_CAPTURE?921600:115200);Serial_ChangeMode(2);PAA3905_Init();
+    SensorHub_Init();ModuleExist=Sensors.range_ready && Sensors.flow_ready;
+    FC_Init();
+    FL_Bind(Flight_ProtocolCommand, Flight_ProtocolTelemetry);
+    FL_Init();Store_Init();LoadParam();apply_controller_gains();
+#if !G9_BENCH_CAPTURE
+    FC_EnableNavigationWorker();
+#endif
+    if(!finite_value(RollTrim)||fabsf(RollTrim)>10)RollTrim=0;
+    if(!finite_value(PitchTrim)||fabsf(PitchTrim)>10)PitchTrim=0;
+    BatteryVoltage=AD_GetBatteryVoltage();Timer_Init();
+}
+static void flight_foreground(void) {
+    Perf_StackPoll();
+#if G9_BENCH_CAPTURE
+    Capture_Foreground();return;
+#endif
+    static uint32_t display_ms,battery_ms;
+    static uint8_t display_slice=64;
+    {
+        uint32_t now=FlightMillis;
+        link_foreground(now);
+        if((uint32_t)(now-battery_ms)>=50U) {
+            float v=AD_GetBatteryVoltage();battery_ms=now;
+            if(v>0 && v<6)BatteryVoltage+=.2f*(v-BatteryVoltage);
+        }
+        if(NRF24L01_Receive()==1) {
+            ++RadioReceived;
+            uint8_t id=NRF24L01_RxPacket[0];
+            int8_t lh=(int8_t)NRF24L01_RxPacket[1],lv=(int8_t)NRF24L01_RxPacket[2];
+            int8_t rh=(int8_t)NRF24L01_RxPacket[3],rv=(int8_t)NRF24L01_RxPacket[4];
+            uint8_t key=NRF24L01_RxPacket[5];
+            if(id==0x90 && NRF24L01_RxPipe<=1)receive_link(NRF24L01_RxPacket,NRF24L01_RxPipe==1?3:2);
+            if(NRF24L01_RxPipe==0 && (id==0x10||id==0x11) && abs(lh)<=100&&abs(lv)<=100&&abs(rh)<=100&&abs(rv)<=100&&key<=8) {
+                uint32_t mask=lock_irq();
+                uint32_t received=FlightMillis;
+                if(RcRxSeen && (uint32_t)(received-LastRcReceivedMs)>RcRxGapMax)RcRxGapMax=(uint32_t)(received-LastRcReceivedMs);
+                ++RcReceived;LastRcReceivedMs=received;RcRxSeen=1;
+                RcLH=lh;RcLV=lv;RcRH=rh;RcRV=rv;RcKey=key;RcPending=1;
+                if(key==2) EmergencyPending=1;
+                unlock_irq(mask);
+                if(id==0x11) {
+                    float r,p,y,h,b;int16_t t;uint8_t mode;
+                    mask=lock_irq();r=Roll;p=Pitch;y=Yaw;h=Height;b=BatteryVoltage;t=Throttle;mode=FlyMode;unlock_irq(mask);
+                    memcpy(NRF24L01_TxAddress,NRF24L01_RxAddress,5);
+                    memset(NRF24L01_TxPacket,0,32);NRF24L01_TxPacket[0]=0x12;NRF24L01_TxPacket[1]=mode;
+                    memcpy(&NRF24L01_TxPacket[2],&t,2);memcpy(&NRF24L01_TxPacket[4],&b,4);
+                    memcpy(&NRF24L01_TxPacket[8],&r,4);memcpy(&NRF24L01_TxPacket[12],&p,4);
+                    memcpy(&NRF24L01_TxPacket[16],&y,4);memcpy(&NRF24L01_TxPacket[20],&h,4);NRF24L01_SendStart(now);
+                }
+            }
+        }
+        navigation_foreground();
+        stream_foreground(FlightMillis);
+        if(SavePending && RunState==STATE_STOP) {
+            uint32_t mask=lock_irq();
+            if(RunState==STATE_STOP)MaintenanceBusy=1;
+            unlock_irq(mask);
+            if(MaintenanceBusy||Store_Busy) {
+                memcpy(&Store_Data[7],&RollTrim,4);memcpy(&Store_Data[9],&PitchTrim,4);
+                uint8_t saved=Store_SaveChecked();SavePending=0;
+                if(SaveNeedsResult) {SaveResultCode=saved?0:10;SaveResultPending=1;SaveNeedsResult=0;}
+                mask=lock_irq();RcPending=0;
+                if(FC_NavigationActive()){FC_ResetEstimator();AttitudeSeeded=0;}
+                MaintenanceBusy=0;unlock_irq(mask);
+            }
+        }
+#if G9_ENABLE_LEGACY_MENU
+        if(Key_Check(KEY_1,KEY_LONG) && RunState==STATE_STOP) {
+            uint32_t mask=lock_irq();
+            if(RunState==STATE_STOP) { DebugFlag=1;stop_flight(); }
+            unlock_irq(mask);
+            if(DebugFlag) {
+                display_slice=64;OLED_Clear();Key_Clear();DebugMode();
+                mask=lock_irq();stop_flight();RcSeen=RcPending=EmergencyPending=0;AttitudeSeeded=0;FC_ResetEstimator();FL_Init();Serial_ChangeMode(2);DebugFlag=0;unlock_irq(mask);
+            }
+        }
+#endif
+        if(!NRF24L01_IsBusy() && !LinkPending && !ReplyPending && !ExternalReplyPending && display_slice==64U && (uint32_t)(now-display_ms)>=200U) {
+            StatusDisplayState display;char lines[4][17];uint32_t mask=lock_irq();
+            display.roll=Roll;display.pitch=Pitch;display.yaw=Yaw;display.height=Height;display.battery=BatteryVoltage;
+            display.throttle=Throttle;display.imu_ready=Sensors.imu_ready;display.mission=FC_MissionStateText();
+            unlock_irq(mask);display_ms=now;
+            LED_SetMode(1,FlyMode==MODE_STAB?LED_FLASH:(RunState==STATE_STOP?LED_OFF:LED_ON));
+            LED_SetMode(2,FlyMode==MODE_ALT?LED_FLASH:(RunState==STATE_STOP?LED_OFF:LED_ON));
+            LED_SetMode(3,FlyMode==MODE_POS?LED_FLASH:(RunState==STATE_STOP?LED_OFF:LED_ON));
+            LED_SetMode(4,UnderVoltageFlag?LED_FLASH:LED_OFF);
+            StatusDisplay_Format(lines,&display);OLED_Clear();
+            for(uint8_t row=0;row<4;++row)
+                for(uint8_t col=0;col<16;++col)
+                    OLED_ShowChar((int16_t)(col*8U),(int16_t)(row*16U),lines[row][col],OLED_8X16);
+            display_slice=0;
+        }
+        /* Keep the framebuffer stable until all slices finish. Link service and
+         * the next foreground navigation pass can run between each 16 bytes. */
+        if(display_slice<64U&&!NRF24L01_IsBusy()&&!LinkPending&&!ReplyPending&&!ExternalReplyPending)OLED_UpdateSlice(display_slice++);
+    }
+}
+int main(void) {
+    flight_initialize();
+    while(1)flight_foreground();
+}
+void TIM1_UP_IRQHandler(void) {
+    static uint8_t phase;
+    static uint16_t low_count,landing_count;
+    static uint8_t deadline_misses;
+    uint32_t started,now;
+    if(TIM_GetITStatus(TIM1,TIM_IT_Update)!=SET)return;
+    TIM_ClearITPendingBit(TIM1,TIM_IT_Update);started=Perf_Begin();now=FlightMillis;
+    phase=(phase+1U)&7U;LED_Tick();Key_Tick();
+#if G9_ENABLE_LEGACY_MENU
+    if(DebugFlag) { DebugMode_Tick();Perf_End(started,phase);return; }
+#endif
+    consume_remote(now);
+    if(!FC_NavigationPoll(now)) {
+        if(RunState!=STATE_STOP)stop_flight();
+        if(!MaintenanceBusy&&!Store_Busy){FC_ResetEstimator();AttitudeSeeded=0;}
+    }
+    external_tick(now);
+    if(BatteryVoltage<FC_Parameter(15)) { if(low_count<1000)++low_count;else UnderVoltageFlag=1; }else low_count=0;
+    if((phase&1U)==0) {
+        if(SensorHub_Imu(now)) {
+            AX=Sensors.ax;AY=Sensors.ay;AZ=Sensors.az;GX=Sensors.gx;GY=Sensors.gy;GZ=Sensors.gz;
+            uint8_t acc_cal=FC_Parameter(19)!=0,gyro_cal=FC_Parameter(20)!=0;
+            float v[6];
+            v[0]=-(float)((int32_t)AY-(acc_cal?0:AYOffset))/2048;v[1]=-(float)((int32_t)AX-(acc_cal?0:AXOffset))/2048;v[2]=(float)((int32_t)AZ-(acc_cal?0:AZOffset))/2048;
+            v[3]=(float)((int32_t)GY-(gyro_cal?0:GYOffset))/16*DEG_TO_RAD;v[4]=(float)((int32_t)GX-(gyro_cal?0:GXOffset))/16*DEG_TO_RAD;v[5]=-(float)((int32_t)GZ-(gyro_cal?0:GZOffset))/16*DEG_TO_RAD;
+            FC_CalibrateImu(v);ax=v[0];ay=v[1];az=v[2];gx=v[3]*RAD_TO_DEG;gy=v[4]*RAD_TO_DEG;gz=v[5]*RAD_TO_DEG;
+            FC_GyroSample(Sensors.imu_ms,v[3],v[4]);
+            if(!AttitudeSeeded && ax*ax+ay*ay+az*az>.5f && ax*ax+ay*ay+az*az<1.5f) {
+                FC_SeedAttitude(ax,ay,az,0);AttitudeSeeded=1;
+            }
+        }
+        if(!Sensors.imu_ready || (uint32_t)(now-Sensors.imu_ms)>20U) stop_flight();
+        targets(now);RateMs=now;rate_control();
+#if !G9_BENCH_CAPTURE
+        uint8_t scope=FL_ScopeGroup();
+        if(scope){
+            float sample[3];
+            if(scope<56){
+                PID_t *p=Controllers[scope-53];
+                sample[0]=p->Target;sample[1]=p->Actual;sample[2]=p->Out;
+            }else if(scope==56){
+                sample[0]=Sensors.ax;sample[1]=Sensors.ay;sample[2]=Sensors.az;
+            }else{
+                sample[0]=Sensors.gx;sample[1]=Sensors.gy;sample[2]=Sensors.gz;
+            }
+            if(scope<56 || (Sensors.imu_ms==now && (Sensors.sample_seen&1)))FL_ScopeSample(now,sample);
+        }
+#endif
+    }
+    if((phase&3U)==1) {AngleMs=now;attitude_control();}
+    if(phase==4 && !(FC_NavigationActive() && LinkPending && LinkRequest[2]==9))link_tick(now);
+    if(phase==3) {
+        if(SensorHub_Range(now)) { LaserHeight=Sensors.range_m*100;FC_Range(Sensors.range_m,now); }
+        if((uint32_t)(now-LastBaroMs)>=32U) {
+            LastBaroMs=now;
+            if(SensorHub_Baro(now)) {
+                BaroPress=Sensors.pressure;BaroTemp=Sensors.temperature;
+                BaroAlt=44330*(1-powf(BaroPress/101325,1/5.255f));
+                if(BaroAltOffset<-999)BaroAltOffset=BaroAlt;
+                BaroHeight=(BaroAlt-BaroAltOffset)*100;FC_Barometer(BaroHeight*.01f,now);
+            }
+        }
+        FC_Refresh(now);Height=FC_State.height*100;DownPos=Height;DownVel=FC_State.climb*100;
+        targets(now); /* Apply newly refreshed validity before the vertical PID. */
+        if(RunState==STATE_RUNNING && FlyMode!=MODE_STAB && FC_State.vertical_valid) {
+            HeightRatePID.Actual=DownVel;PID_Update(&HeightRatePID,.008f);
+            Throttle=(int16_t)HeightRatePID.Out;
+        }
+    }
+    if(phase==7) {
+        uint8_t gyroFresh=AttitudeSeeded&&Sensors.imu_ready&&(uint32_t)(now-Sensors.imu_ms)<=20U;
+        VelocityMs=now;
+        if(gyroFresh) FC_PredictAt(ax,ay,az,now);
+        /* External acquisition may be newer than phase4's navigation state.
+         * Process after prediction, before optical input; never retimestamp it. */
+        if(FC_NavigationActive() && LinkPending && LinkRequest[2]==9)link_tick(now);
+        if(SensorHub_Flow(now)) {
+            float dt=(float)Sensors.flow_interval_ms*.001f,mean_x,mean_y;
+            DeltaX=Sensors.dx;DeltaY=Sensors.dy;FlowSqual=Sensors.quality;
+            if(gyroFresh&&FC_FlowGyro(Sensors.flow_ms,Sensors.flow_interval_ms,&mean_x,&mean_y))FC_Flow(DeltaX,DeltaY,FlowSqual,Sensors.observation,Sensors.motion,Sensors.shutter,dt,mean_x,mean_y,Sensors.flow_ms);
+            else FC_FlowGap();
+        } else FC_FlowGap();
+        if(!FC_NavigationSubmit(now)&&RunState!=STATE_STOP)stop_flight();
+        FC_Refresh(now);
+        ForwardVel=FC_State.forward/FlowUnitToMps;RightVel=FC_State.right/FlowUnitToMps;
+        if(RunState==STATE_RUNNING && RemoteWatchDog>0) {
+            FC_MissionTick(now,.008f,BatteryVoltage<FC_Parameter(14),UnderVoltageFlag);
+            if(FC_State.stop_motors) { RunState=STATE_STOP;reset_controllers();motors_off(); }
+        } else if(FC_State.mission_active) FC_StopMission();
+        targets(now);
+        if(RunState==STATE_RUNNING && FlyMode==MODE_POS && FC_State.horizontal_valid) {
+            ForwardRatePID.Actual=ForwardVel;RightRatePID.Actual=RightVel;
+            PID_Update(&ForwardRatePID,.008f);PID_Update(&RightRatePID,.008f);
+            PitchPID.Target=-ForwardRatePID.Out;RollPID.Target=RightRatePID.Out;
+        }
+        if(RunState==STATE_RUNNING && HeightRatePID.Target<0 && FC_State.vertical_valid && Height<6 && fabsf(DownVel)<8) {
+            if(++landing_count>=63)stop_flight();
+        } else landing_count=0;
+    }
+    if(phase==2 && (uint32_t)(now-LastMagMs)>=40U) { LastMagMs=now;if(SensorHub_Mag(now))MagAccepted=FC_MagneticRaw(Sensors.mx,Sensors.my,Sensors.mz,.04f); }
+    if((uint32_t)(now-Sensors.mag_ms)>120U)MagAccepted=0;
+    TimerCount=(uint16_t)(Perf.last_cycles/72U);TimerCountMax=(uint16_t)(Perf.max_cycles/72U);
+    #if G9_BENCH_CAPTURE
+    /* Periodic diagnostic snapshots also expose failed initialization and held samples. */
+    if((phase&1U)==0)Capture_Push(now);
+    #endif
+    #if !G9_BENCH_CAPTURE
+    FL_StreamTick(now);
+    #endif
+    Perf_End(started,phase);
+    if(RunState==STATE_RUNNING && Perf.last_cycles>=72000U) {
+        if(++deadline_misses>=3U || Perf.last_cycles>=144000U)stop_flight();
+    } else deadline_misses=0;
 }

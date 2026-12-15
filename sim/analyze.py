@@ -84,7 +84,7 @@ def build_html(csv_name, rows, res):
                   ("节点高度误差（各节点 P95 取最大）", res["e_h"], sc.E0_H, res["score_h"], sc.W_H)]
     score_tr = "".join(f"<tr><td>{name}</td><td>{fmt(e)} m</td><td>{e0:.2f} m</td>"
                        f"<td>{sco:.2f} / {w}</td></tr>" for name, e, e0, sco, w in score_rows)
-    score_tr += f'<tr><td><b>精度合计</b></td><td></td><td></td><td><b>{res["total"]:.2f} / 15</b></td></tr>'
+    score_tr += f'<tr><td><b>精度合计</b></td><td></td><td></td><td><b>{res["total"]:.2f} / 10</b></td></tr>'
     node_tr = "".join(
         f"<tr><td>{n['index']} ({n['target'][0]:g}, {n['target'][1]:g})</td>"
         + ("".join(f"<td>{fmt(n[k])}</td>" for k in ("xy_p95", "xy_mean", "xy_max", "h_p95", "h_mean", "h_max"))
@@ -94,15 +94,15 @@ def build_html(csv_name, rows, res):
 <html lang="zh"><head><meta charset="utf-8"><title>飞行评分分析</title><style>{CSS}</style></head>
 <body><div class="viz">
 <h1>飞行评分分析</h1>
-<p class="sub">数据文件 {html.escape(csv_name)}，共 {len(rows)} 行，按开题报告 7.3 到 7.4 节计算精度项（满分 15）。</p>
-<div class="legend"><span><i class="sw f"></i>实际飞行轨迹</span><span><i class="sw p"></i>计划正方形（圆点为节点）</span></div>
+<p class="sub">数据文件 {html.escape(csv_name)}，共 {len(rows)} 行，按开题报告 7.3 到 7.4 节计算精度项（满分 10）。</p>
+<div class="legend"><span><i class="sw f"></i>输入位置轨迹</span><span><i class="sw p"></i>计划正方形（圆点为节点）</span></div>
 {svg_plot(rows, res)}
 <h2>精度得分</h2>
 <table><tr><th>项目</th><th>误差</th><th>满分阈值</th><th>得分</th></tr>{score_tr}</table>
 <p class="note">路程完成度 c_L = {res['c_l']:.2f}，有效节点比例 c_N = {res['c_n']:.2f}。</p>
 <h2>节点误差（每个节点停留的最后 1 秒，单位 m）</h2>
 <table><tr><th>节点</th><th>水平 P95</th><th>水平均值</th><th>水平最大</th><th>高度 P95</th><th>高度均值</th><th>高度最大</th></tr>{node_tr}</table>
-<p class="note">说明：位置来自仿真的真值。真机评测时需要独立测量位置（建议不确定度不超过 0.05 m）。
+<p class="note">说明：此入口为诊断分析，未核验输入位置的来源。正式实机评分需要独立参考、标定与时间对齐记录（建议不确定度不超过 0.05 m），使用 assessment 工具。
 边长、高度、阈值都是开题报告的初始讨论值，待教师确认。本报告只计算精度项，起降和任务完整性分项不在其中。</p>
 </div></body></html>"""
 
@@ -125,7 +125,7 @@ def main():
     print(f"node xy P95 max  : {fmt(res['e_xy'])} m   score {res['score_xy']:.2f}/{sc.W_XY}")
     print(f"node height P95  : {fmt(res['e_h'])} m   score {res['score_h']:.2f}/{sc.W_H}")
     print(f"completion       : c_L={res['c_l']:.2f}  c_N={res['c_n']:.2f}")
-    print(f"precision total  : {res['total']:.2f}/15")
+    print(f"precision total  : {res['total']:.2f}/10")
     with open(out_path, "w", encoding="utf-8") as f:
         f.write(build_html(os.path.basename(csv_path), rows, res))
     print(f"report written   : {out_path}")

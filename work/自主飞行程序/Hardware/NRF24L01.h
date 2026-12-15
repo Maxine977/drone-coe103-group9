@@ -41,6 +41,11 @@ void NRF24L01_UpdateRxAddress(void);
 /*********************函数声明*/
 
 
+uint8_t NRF24L01_SendStart(uint32_t now_ms);
+uint8_t NRF24L01_SendPoll(uint32_t now_ms);
+uint8_t NRF24L01_IsBusy(void);
+extern uint8_t NRF24L01_PcAddress[5];
+extern uint8_t NRF24L01_RxPipe;
 #endif
 
 

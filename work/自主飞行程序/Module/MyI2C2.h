@@ -9,4 +9,6 @@ uint8_t MyI2C2_ReceiveByte(void);
 void MyI2C2_SendAck(uint8_t AckBit);
 uint8_t MyI2C2_ReceiveAck(void);
 
+void MyI2C2_ClearError(void);
+uint8_t MyI2C2_GetError(void);
 #endif

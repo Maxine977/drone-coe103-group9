@@ -1,0 +1,301 @@
+/* Execute the authoritative board main, foreground and TIM1 ISR with hardware
+ * boundary stubs. These tests validate scheduling/decisions, not bus waveforms.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#define main embedded_entry
+#include "main.c"
+#undef main
+static unsigned checks;
+#define CHECK(x) do{++checks;if(!(x)){fprintf(stderr,"FAIL board line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
+SensorHub_t Sensors;
+volatile Perf_t Perf;
+volatile uint32_t FlightMillis;
+volatile uint8_t Store_Busy;
+uint16_t Store_Data[16];
+uint8_t NRF24L01_TxAddress[5],NRF24L01_PcAddress[5]={0x91,0x92,0x93,0x94,0x95},NRF24L01_RxAddress[5]={0x11,0x22,0x33,0x44,0x55};
+uint8_t NRF24L01_TxPacket[32],NRF24L01_RxPacket[32],NRF24L01_RxPipe;
+volatile uint32_t Serial_Errors,Serial_TxErrors,Serial_RxDropped;
+static uint8_t radioPending,imuMissing,rangeMissing,baroMissing,flowMissing;
+static float stubHeight=.04f,stubVoltage=3.9f;
+static uint8_t gyroRamp;static uint32_t gyroRampOrigin;static uint16_t stubFlowInterval=8;
+static uint32_t stubCycles=12000,imuCalls,rangeCalls,flowCalls,mask;
+static uint16_t motor[4];
+static uint8_t txReply[96],stubTxBlocked;
+static uint32_t stubBaud;
+static unsigned serialReplies,saves,radioSends;
+static unsigned oledNextSlice=64,oledChars;
+uint32_t __get_PRIMASK(void){return mask;}
+void __disable_irq(void){mask=1;}
+void __set_PRIMASK(uint32_t v){mask=v;}
+int TIM_GetITStatus(int a,int b){(void)a;(void)b;return SET;}
+void TIM_ClearITPendingBit(int a,int b){(void)a;(void)b;}
+void PWM_SetCompare1(uint16_t v){motor[0]=v;}
+void PWM_SetCompare2(uint16_t v){motor[1]=v;}
+void PWM_SetCompare3(uint16_t v){motor[2]=v;}
+void PWM_SetCompare4(uint16_t v){motor[3]=v;}
+#define EMPTY(name) void name(void){}
+EMPTY(PWM_Init) EMPTY(OLED_Init) EMPTY(OLED_Update) EMPTY(LED_Init) EMPTY(LED_Tick)
+EMPTY(Key_Init) EMPTY(Key_Tick) EMPTY(AD_Init) EMPTY(Timer_Init) EMPTY(QMI8658_Init) EMPTY(QMC6309_Init)
+EMPTY(SPA06_Init) EMPTY(VL53L1X_Init) EMPTY(PAA3905_Init) EMPTY(NRF24L01_Init) EMPTY(Store_Init)
+void OLED_Printf(int a,int b,int c,const char *f,...){(void)a;(void)b;(void)c;(void)f;}
+void OLED_Clear(void){CHECK(oledNextSlice==64);oledNextSlice=oledChars=0;}
+void OLED_UpdateSlice(uint8_t slice){CHECK(slice<64&&slice==oledNextSlice++&&oledChars==64&&mask==0);}
+void OLED_ShowChar(int16_t x,int16_t y,char c,uint8_t font){
+    CHECK(x==(int16_t)(oledChars%16*8)&&y==(int16_t)(oledChars/16*16));
+    CHECK(c>=32&&c<=126&&font==OLED_8X16&&mask==0);
+    ++oledChars;
+}
+void LED_SetMode(int a,int b){(void)a;(void)b;}
+float AD_GetBatteryVoltage(void){return stubVoltage;}
+void Serial_Init(uint32_t b){stubBaud=b;}
+void Serial_ChangeMode(uint8_t m){(void)m;}
+uint8_t Serial_TryWrite(const uint8_t *b,uint16_t n){CHECK(n==(G9_BENCH_CAPTURE?96:32));if(stubTxBlocked)return 0;memcpy(txReply,b,n);++serialReplies;return 1;}
+uint8_t Serial_ReadRaw(uint8_t *b){(void)b;return 0;}
+uint8_t NRF24L01_SendPoll(uint32_t now){(void)now;return 0;}
+uint8_t NRF24L01_IsBusy(void){return 0;}
+uint8_t NRF24L01_SendStart(uint32_t now){(void)now;++radioSends;return 1;}
+uint8_t NRF24L01_Receive(void){uint8_t p=radioPending;radioPending=0;return p;}
+void Perf_Init(void){memset((void*)&Perf,0,sizeof(Perf));FlightMillis=0;}
+uint32_t Perf_Begin(void){return 0;}
+void Perf_End(uint32_t start,uint8_t phase){(void)start;(void)phase;Perf.last_cycles=stubCycles;if(stubCycles>Perf.max_cycles)Perf.max_cycles=stubCycles;if(stubCycles>=72000)++Perf.overruns;}
+void Perf_DelayUs(uint32_t us){(void)us;}
+void Perf_DelayCycles(uint32_t c){(void)c;}
+void Perf_StackPoll(void){}
+void SensorHub_Init(void){memset(&Sensors,0,sizeof(Sensors));Sensors.imu_ready=Sensors.flow_ready=Sensors.range_ready=Sensors.baro_ready=Sensors.mag_ready=1;Sensors.az=2048;Sensors.quality=100;Sensors.observation=0x3f;Sensors.shutter=100;}
+uint8_t SensorHub_Imu(uint32_t now){++imuCalls;if(imuMissing)return 0;if(gyroRamp)Sensors.gx=(int16_t)(now-gyroRampOrigin);Sensors.imu_ms=now;Sensors.sample_seen|=1U;return 1;}
+uint8_t SensorHub_Range(uint32_t now){++rangeCalls;if(rangeMissing||now-Sensors.range_ms<40)return 0;Sensors.range_ms=now;Sensors.sample_seen|=2U;Sensors.range_m=stubHeight;return 1;}
+uint8_t SensorHub_Baro(uint32_t now){if(baroMissing)return 0;Sensors.baro_ms=now;Sensors.sample_seen|=8U;Sensors.pressure=101325;Sensors.temperature=25;return 1;}
+uint8_t SensorHub_Mag(uint32_t now){Sensors.mag_ms=now;Sensors.sample_seen|=16U;return 1;}
+uint8_t SensorHub_Flow(uint32_t now){++flowCalls;if(flowMissing)return 0;Sensors.flow_interval_ms=stubFlowInterval;Sensors.flow_ms=now;Sensors.sample_seen|=4U;return 1;}
+static void remote(int8_t lv,uint8_t key,uint8_t pipe){memset(NRF24L01_RxPacket,0,32);NRF24L01_RxPacket[0]=0x10;NRF24L01_RxPacket[2]=(uint8_t)lv;NRF24L01_RxPacket[5]=key;NRF24L01_RxPipe=pipe;radioPending=1;flight_foreground();}
+static void advance(unsigned ms,uint8_t heartbeat){for(unsigned i=0;i<ms;++i){++FlightMillis;if(heartbeat&&FlightMillis%100==0)remote(0,0,0);TIM1_UP_IRQHandler();flight_foreground();}}
+uint8_t Store_SaveChecked(void){
+    Store_Busy=1;++saves;RcLH=RcLV=RcRH=RcRV=0;RcKey=1;RcPending=1;
+    /* Foreground is blocked in flash; only interrupts can run, never recurse. */
+    for(unsigned i=0;i<40;++i){++FlightMillis;TIM1_UP_IRQHandler();}
+    CHECK(RunState==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);Store_Busy=0;return 1;
+}
+static void expect_stopped(void){CHECK(RunState==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);}
+static void ready(void){stop_flight();remote(0,1,0);advance(16,1);CHECK(RunState==STATE_READY);}
+static void run_manual(void){ready();remote(30,0,0);advance(8,0);CHECK(RunState==STATE_RUNNING);}
+static void queue_sample(uint8_t type,uint16_t seq,const uint8_t *payload,uint8_t length,uint32_t stamp){
+    uint8_t b[32]={0};uint16_t crc=0xffff;
+    b[0]=0x90;b[1]=1;b[2]=type;b[3]=length;b[4]=(uint8_t)seq;b[5]=(uint8_t)(seq>>8);
+    for(unsigned i=0;i<4;++i)b[6+i]=(uint8_t)(stamp>>(8*i));
+    b[28]=42;if(length)memcpy(b+10,payload,length);
+    for(unsigned i=0;i<30;++i){crc^=(uint16_t)b[i]<<8;for(unsigned j=0;j<8;++j)crc=(uint16_t)((crc&0x8000)?(crc<<1)^0x1021:crc<<1);}
+    b[30]=(uint8_t)crc;b[31]=(uint8_t)(crc>>8);
+    receive_link(b,1);
+}
+static void request_sample(uint8_t type,uint16_t seq,const uint8_t *payload,uint8_t length,uint32_t stamp){
+    unsigned before=serialReplies;queue_sample(type,seq,payload,length,stamp);advance(16,0);CHECK(serialReplies==before+1);CHECK(txReply[4]==(uint8_t)seq&&txReply[28]==42);
+}
+static void request(uint8_t type,uint16_t seq,const uint8_t *payload,uint8_t length){request_sample(type,seq,payload,length,FlightMillis);}
+int main(int argc,char **argv){
+#if G9_BENCH_CAPTURE
+    flight_initialize();CHECK(stubBaud==921600);Sensors.ax=100;Sensors.ay=-200;Sensors.gx=32;Sensors.gy=-64;Sensors.gz=16;
+    imuMissing=1;Sensors.imu_ready=0;advance(4,0);CHECK(serialReplies==2);
+    CHECK(!(txReply[80]&1U)&&!(txReply[81]&1U));expect_stopped();
+    imuMissing=0;Sensors.imu_ready=1;
+    advance(2000,1);expect_stopped();CHECK(serialReplies==1002);
+    CHECK(!memcmp(txReply,"G9CP",4)&&txReply[4]==2&&(txReply[5]&1)&&txReply[6]==96);
+    for(unsigned i=1;i<=7;++i)CHECK(Flight_ProtocolCommand((uint8_t)i,1)==7);
+    RcPending=1;RcKey=1;RcLH=RcLV=RcRH=RcRV=0;advance(8,0);expect_stopped();
+    RunState=STATE_RUNNING;Throttle=70;rate_control();for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);
+    advance(2,0);expect_stopped();
+    stubTxBlocked=1;advance(100,0);CHECK(CaptureDropped>=43);CHECK(((CaptureHead-CaptureTail)&7)==7);
+    stubTxBlocked=0;advance(100,0);CHECK(CaptureHead==CaptureTail&&mask==0);
+    imuMissing=1;unsigned before=serialReplies;uint32_t heldImu=Sensors.imu_ms;
+    advance(20,0);CHECK(serialReplies==before+10);CHECK(Sensors.imu_ms==heldImu);expect_stopped();
+    /* Failed initialization remains visible even with no first IMU/flow sample. */
+    Sensors.imu_ready=0;Sensors.sample_seen&=(uint8_t)~5U;flowMissing=1;
+    advance(2,0);CHECK(!(txReply[80]&1U)&&!(txReply[81]&5U));CHECK(txReply[78]==255&&txReply[79]==255);
+    /* Native golden frame exercises independent ready/seen and 32-bit diagnostics. */
+    Sensors.mag_ready=0;Sensors.sample_seen|=5U;Sensors.flow_interval_ms=32;
+    Sensors.flow_resyncs=0x12345678;Sensors.imu_misses=0x87654321;Sensors.bus_errors=0xfedcba98;
+    advance(2,0);CHECK(txReply[80]==14&&txReply[81]==31&&txReply[78]==32);expect_stopped();
+    if(argc==2) { FILE *f=fopen(argv[1],"wb");CHECK(f!=NULL);CHECK(fwrite(txReply,1,96,f)==96);fclose(f); }
+    printf("PASS motors-disabled capture: %u checks\n",checks);return 0;
+#else
+    (void)argc;(void)argv;
+    flight_initialize();advance(2000,0);expect_stopped();CHECK(AttitudeSeeded&&FC_State.vertical_valid);CHECK(imuCalls==1000&&rangeCalls==250&&flowCalls==250);
+    CHECK(Flight_ProtocolCommand(1,1)==7); // telemetry/boot never supplies an RC heartbeat
+    remote(0,1,1);advance(8,0);expect_stopped();CHECK(!RcSeen&&RcReceived==0); // PC pipe cannot impersonate RC
+    remote(0,0,0);advance(1,0);CHECK(RcReceived==1&&RcSeen&&RcRxGapMax==0);
+    advance(136,0);remote(0,0,0);advance(1,0);CHECK(RcReceived==2&&RcRxGapMax==137&&RcApplyGapMax==137);
+    ready();CHECK(Flight_ProtocolCommand(2,2)==0);CHECK(FC_State.mission_active);advance(16,1);
+    remote(20,0,0);advance(8,0);CHECK(!FC_State.mission_active); // manual takeover cancels navigation
+    remote(0,2,0);advance(2,0);expect_stopped(); // emergency before other work
+    run_manual();imuMissing=1;advance(24,0);expect_stopped();imuMissing=0;advance(40,1);
+    FlyMode=MODE_ALT;run_manual();rangeMissing=baroMissing=1;advance(3000,1);expect_stopped();CHECK(!FC_State.mission_active);
+    rangeMissing=baroMissing=0;advance(2000,1);FlyMode=MODE_ALT;
+    ready();CHECK(Flight_ProtocolCommand(2,3)==0);advance(600,0);CHECK(!FC_State.mission_active);CHECK(HeightRatePID.Target<0); // RF watchdog not fed by foreground work
+    stop_flight();advance(40,1);run_manual();stubCycles=150000;advance(2,1);expect_stopped();stubCycles=12000;
+    run_manual();MaintenanceBusy=1;advance(1,0);expect_stopped();MaintenanceBusy=0;
+    ready();remote(0,2,0);advance(2,0);expect_stopped();CHECK(Flight_ProtocolCommand(5,4)==9);flight_foreground();CHECK(saves==1);advance(16,0);expect_stopped();
+    /* Actual coherent telemetry hook: timings, raw sensor mapping, PID scales. */
+    uint8_t bytes[18],length;uint32_t sample;
+    CHECK(Flight_ProtocolTelemetry(34,bytes,&length,&sample));CHECK(length==18&&bytes[4]==0&&bytes[5]==8);
+    CHECK(Flight_ProtocolTelemetry(50,bytes,&length,&sample));CHECK(sample==FlightMillis&&length==18);
+    CHECK(bytes[0]==31&&bytes[1]==31);CHECK(bytes[12]==8&&bytes[13]==0);
+    uint8_t seen=Sensors.sample_seen;Sensors.imu_ready=0;Sensors.sample_seen&=(uint8_t)~1U;
+    CHECK(Flight_ProtocolTelemetry(50,bytes,&length,&sample));CHECK(bytes[0]==30&&bytes[1]==30&&bytes[2]==255&&bytes[3]==255);
+    Sensors.imu_ready=1;Sensors.sample_seen=seen;
+    request(1,100,0,0);CHECK(txReply[10]==0); // foreground mailbox -> ISR Service -> foreground reply
+    uint32_t rcBefore=LastRcMs;uint8_t group=32;
+    for(unsigned i=0;i<40;++i){request(2,(uint16_t)i,&group,1);CHECK(txReply[0]==0x92);}
+    CHECK(LastRcMs==rcBefore);
+    uint8_t save=5;request(3,101,&save,1);CHECK(txReply[10]==9);CHECK(saves==2);
+    uint8_t operation[2]={101,0};request(12,1,operation,2);CHECK(txReply[10]==0);
+    expect_stopped();
+    /* SensorHub owns the integration interval. Missing bursts must not dilute
+       the first known 8 ms increment by time since the last published sample. */
+    stubHeight=.477f;
+    float history_x=123,history_y=-123;
+    CHECK(FC_FlowGyro(FlightMillis,8,&history_x,&history_y));
+    CHECK(Flight_ProtocolCommand(6,200)==0);
+    CHECK(!FC_FlowGyro(FlightMillis,8,&history_x,&history_y));
+    Sensors.observation=0x3f;Sensors.motion=0x80;Sensors.dx=-1;Sensors.dy=0;
+    advance(8,0);CHECK(!FC_FlowGyro(FlightMillis,8,&history_x,&history_y)&&FC_State.flow_forward==0);
+    advance(72,0);CHECK(FC_State.flow_forward>.1f);
+    flowMissing=1;advance(24,0);flowMissing=0;advance(8,0);
+    CHECK(FC_State.flow_forward>.1f&&FC_State.flow_forward<.15f);
+    Sensors.dx=0;Sensors.motion=0;
+    /* A mission stays active in Hold/Land after losing horizontal observations.
+       An obsolete velocity estimate/integral must not generate tilt targets. */
+    advance(2000,1);ready();CHECK(Flight_ProtocolCommand(2,201)==0);advance(600,1);
+    CHECK(FC_State.horizontal_valid&&FC_State.mission_active);
+    ForwardRatePID.ErrorInt=20;RightRatePID.ErrorInt=-20;
+    flowMissing=1;advance(240,1);
+    CHECK(!FC_State.horizontal_valid&&FC_State.mission_active);
+    CHECK(RollPID.Target==0&&PitchPID.Target==0);
+    CHECK(ForwardRatePID.ErrorInt==0&&RightRatePID.ErrorInt==0);
+    CHECK(!ForwardRatePID.Primed&&!RightRatePID.Primed);
+    advance(400,1);CHECK(FC_State.mission_state==4); // LAND, not the old route
+    CHECK(RollPID.Target==0&&PitchPID.Target==0);
+    flowMissing=0;advance(80,1);CHECK(FC_State.horizontal_valid&&FC_State.mission_state==4);
+    stop_flight();
+    /* A newly invalid vertical solution must clear its integrator before the
+       same phase can run the height PID; STAB fallback remains bounded. */
+    FlyMode=MODE_ALT;run_manual();HeightRatePID.ErrorInt=23;
+    rangeMissing=baroMissing=1;advance(240,1);
+    CHECK(VerticalFault&&FlyMode==MODE_STAB&&Throttle==30);
+    CHECK(HeightRatePID.ErrorInt==0&&!HeightRatePID.Primed);
+    stop_flight();rangeMissing=baroMissing=0;
+    /* Real main must integrate the calibrated gyro over a 32ms optical burst,
+       rather than using the gyro at its delayed endpoint. Keep motors stopped. */
+    CHECK(Flight_ProtocolCommand(6,202)==0);
+    gyroRampOrigin=FlightMillis;gyroRamp=1;Sensors.gx=0;
+    advance(200,1);while((FlightMillis&7U)!=7U)advance(1,1);
+    flowMissing=1;advance(24,1);flowMissing=0;stubFlowInterval=32;advance(8,1);
+    CHECK(Sensors.flow_ms==FlightMillis&&FC_State.flow_age_ms==0);
+    float expectedMean=((float)(Sensors.flow_ms-gyroRampOrigin)-48-16)/16*DEG_TO_RAD;
+    CHECK(fabsf(FC_State.flow_forward+expectedMean*FC_Parameter(8)*FC_State.height)<.00005f);
+    gyroRamp=0;Sensors.gx=0;stubFlowInterval=8;
+    /* Opt-in candidate runs through actual IRQ phases and protocol mailbox. */
+    stop_flight();CHECK(FC_SetParameter(21,1)&&FC_SetParameter(22,0)&&FC_SetParameter(23,100));
+    CHECK(Flight_ProtocolCommand(6,203)==0);Sensors.dx=Sensors.dy=Sensors.motion=0;
+    stubHeight=.477f;advance(96,1);
+    FC_NavDiagnostics_t diagnostic;FC_NavigationDiagnostics(FlightMillis,&diagnostic);
+    CHECK(diagnostic.enabled&&diagnostic.pending_flow>0&&!diagnostic.valid&&diagnostic.accepted_flow==0);
+    advance(160,1);FC_NavigationDiagnostics(FlightMillis,&diagnostic);
+    CHECK(diagnostic.valid&&diagnostic.accepted_flow>0&&diagnostic.pending_flow<=16);
+    CHECK(Flight_ProtocolTelemetry(51,bytes,&length,&sample));
+    CHECK(length==18&&sample==FlightMillis&&bytes[0]==1&&bytes[1]==1&&bytes[2]==2);
+    uint8_t external[18]={0};uint16_t sigma=50,quality=900;
+    memcpy(external+12,&sigma,2);memcpy(external+14,&quality,2);external[16]=1;
+    uint32_t accepted=diagnostic.accepted_external;
+    /* Zero-age arrival at each of eight phases must await prediction, retain
+       its timestamp and receive OK only after the three-axis commit. */
+    for(unsigned phaseOffset=0;phaseOffset<8;++phaseOffset){
+        advance(1,1);int16_t height_mm=(int16_t)(FC_State.height*1000);
+        memcpy(external+8,&height_mm,2);
+        request(9,(uint16_t)(300+phaseOffset),external,18);CHECK(txReply[10]==0);
+    }
+    FC_NavigationDiagnostics(FlightMillis,&diagnostic);CHECK(diagnostic.accepted_external==accepted+8);
+    request_sample(9,308,external,18,FlightMillis-200);CHECK(txReply[10]==3);
+    FC_NavigationDiagnostics(FlightMillis,&diagnostic);CHECK(diagnostic.accepted_external==accepted+8);
+    flowMissing=1;advance(240,1);CHECK(!FC_State.horizontal_valid);
+    flowMissing=0;advance(240,1);CHECK(FC_State.horizontal_valid);
+    /* Saturate the external TX slot and issue a normal STOP while blocked. */
+    ready();
+    uint8_t stop=0;unsigned sent=serialReplies;
+    stubTxBlocked=1;
+    uint32_t observation=FlightMillis;
+    queue_sample(9,309,external,18,observation);advance(16,0);
+    CHECK(ExternalReplyPending&&!ExternalPending&&!FL_ExternalBusy()&&serialReplies==sent);
+    CHECK(ExternalReply[10]==0);
+    queue_sample(3,102,&stop,1,FlightMillis);advance(8,0);
+    expect_stopped();CHECK(ReplyPending&&ExternalReplyPending);
+    stubTxBlocked=0;flight_foreground();
+    CHECK(serialReplies==sent+1&&txReply[4]==102&&txReply[10]==0);
+    flight_foreground();
+    CHECK(serialReplies==sent+2&&txReply[4]==(309&255)&&txReply[10]==0);
+    FC_NavigationDiagnostics(FlightMillis,&diagnostic);accepted=diagnostic.accepted_external;
+    request_sample(9,309,external,18,observation);
+    FC_NavigationDiagnostics(FlightMillis,&diagnostic);
+    CHECK(txReply[10]==0&&diagnostic.accepted_external==accepted);
+
+    /* Pause a real foreground job, preempt it until the publication expires,
+       then ensure its completion cannot overwrite the recovered epoch. */
+    ready();
+    FC_WorkerStatus_t prior,after;
+    FC_NavigationWorkerStatus(FlightMillis,&prior);
+    CHECK(!prior.fault&&prior.age_ms<=8);
+    queue_sample(9,310,external,18,FlightMillis);
+    for(unsigned i=0;i<8&&!ExternalPending;++i){++FlightMillis;TIM1_UP_IRQHandler();}
+    CHECK(ExternalPending&&FL_ExternalBusy()&&FC_NavigationBegin(FlightMillis));
+    FC_NavigationCompute();
+    for(unsigned i=0;i<18;++i){++FlightMillis;TIM1_UP_IRQHandler();}
+    expect_stopped();
+    CHECK(!FC_NavigationFinish(FlightMillis)&&!FL_ExternalBusy());
+    CHECK(ExternalReplyPending&&ExternalReply[10]==7&&!ExternalPending);
+    FC_NavigationWorkerStatus(FlightMillis,&after);
+    CHECK(after.epoch!=prior.epoch&&after.deadlines>prior.deadlines&&!after.busy);
+    advance(280,1);FC_NavigationWorkerStatus(FlightMillis,&after);
+    CHECK(!after.fault&&after.age_ms<=8&&FC_State.vertical_valid&&FC_State.horizontal_valid);
+    CHECK(Flight_ProtocolCommand(5,103)==9);flight_foreground();advance(280,1);
+    CHECK(FC_State.horizontal_valid&&FC_State.vertical_valid&&mask==0);
+    expect_stopped();CHECK(FC_SetParameter(21,0));CHECK(Flight_ProtocolCommand(6,204)==0);
+    /* The extension may push only to the PC pipe. Test the actual foreground
+       send path with a 100 ms RC heartbeat and stop the lease explicitly. */
+    const uint8_t push[2]={11,4},cancel[2]={0,0};
+    queue_sample(13,400,push,2,FlightMillis);LinkPending=2;
+    advance(8,0);CHECK(NRF24L01_TxPacket[0]==0x91&&NRF24L01_TxPacket[10]==5);
+    advance(16,0);CHECK(NRF24L01_TxPacket[0]==0x91);
+    queue_sample(13,401,push,2,FlightMillis);LinkPending=3;
+    advance(20,0);
+    unsigned pushed=0;
+    for(unsigned t=0;t<1000;++t){
+        unsigned previous=radioSends;
+        if(t%100==0){
+            memset(NRF24L01_RxPacket,0,32);
+            NRF24L01_RxPipe=0;NRF24L01_RxPacket[0]=0x11;radioPending=1;
+        }
+        advance(1,0);
+        if(t%100==0){
+            CHECK(radioSends==previous+1&&NRF24L01_TxPacket[0]==0x12);
+            CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_RxAddress,5));
+        }else if(previous!=radioSends){
+            CHECK(t%100<96&&NRF24L01_TxPacket[0]==0x93);
+            CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_PcAddress,5));
+            ++pushed;
+        }
+    }
+    CHECK(pushed>=230&&pushed<=240);
+    queue_sample(13,402,cancel,2,FlightMillis);LinkPending=3;
+    advance(10,0);CHECK(NRF24L01_TxPacket[0]==0x91&&NRF24L01_TxPacket[10]==0);
+    unsigned quiet=radioSends;advance(24,0);CHECK(quiet==radioSends);
+    /* Instrumentation uses unsigned clock differences and only real RC input. */
+    RcRxGapMax=RcApplyGapMax=0;RcRxSeen=RcSeen=1;
+    LastRcReceivedMs=LastRcMs=0xfffffff0UL;FlightMillis=20;
+    remote(0,0,0);consume_remote(21);CHECK(RcRxGapMax==36&&RcApplyGapMax==37);
+    FlightMillis=121;
+    CHECK(Flight_ProtocolTelemetry(48,bytes,&length,&sample));
+    uint32_t gap;memcpy(&gap,bytes+4,4);CHECK(gap==101);
+    memcpy(&gap,bytes+8,4);CHECK(gap==100);
+    printf("PASS actual main foreground/ISR: %u checks, IMU calls %lu\n",checks,(unsigned long)imuCalls);return 0;
+#endif
+}

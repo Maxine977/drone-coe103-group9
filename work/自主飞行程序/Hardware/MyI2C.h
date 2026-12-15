@@ -14,4 +14,6 @@ void MyI2C_WriteRegs(uint8_t SlaveAddress, uint8_t RegAddress, uint8_t *DataArra
 uint8_t MyI2C_ReadReg(uint8_t SlaveAddress, uint8_t RegAddress);
 void MyI2C_ReadRegs(uint8_t SlaveAddress, uint8_t RegAddress, uint8_t *DataArray, uint8_t Count);
 
+void MyI2C_ClearError(void);
+uint8_t MyI2C_GetError(void);
 #endif

@@ -1,0 +1,117 @@
+{
+  "schema": "g9.rigid_body.v1",
+  "provenance": "hypothetical demonstration; not identified hardware",
+  "measurement_records": null,
+  "mass_kg": 0.055,
+  "inertia_kg_m2": [
+    [
+      2.5e-05,
+      0,
+      0
+    ],
+    [
+      0,
+      2.5e-05,
+      0
+    ],
+    [
+      0,
+      0,
+      4.5e-05
+    ]
+  ],
+  "rotor_positions_m": [
+    [
+      0.035,
+      -0.035,
+      0
+    ],
+    [
+      0.035,
+      0.035,
+      0
+    ],
+    [
+      -0.035,
+      -0.035,
+      0
+    ],
+    [
+      -0.035,
+      0.035,
+      0
+    ]
+  ],
+  "reaction_signs": [
+    1,
+    -1,
+    -1,
+    1
+  ],
+  "thrust_coefficients": [
+    1.4e-08,
+    1.4e-08,
+    1.4e-08,
+    1.4e-08
+  ],
+  "torque_coefficients": [
+    1e-10,
+    1e-10,
+    1e-10,
+    1e-10
+  ],
+  "maximum_speed_rad_s": [
+    5200.0,
+    5200.0,
+    5200.0,
+    5200.0
+  ],
+  "motor_tau_s": [
+    0.025,
+    0.025,
+    0.025,
+    0.025
+  ],
+  "duty_deadband": [
+    0.03,
+    0.03,
+    0.03,
+    0.03
+  ],
+  "speed_exponent": 1.0,
+  "nominal_voltage": 3.9,
+  "voltage_speed_exponent": 1.0,
+  "linear_drag_kg_s": [
+    0.025,
+    0.025,
+    0.03
+  ],
+  "angular_drag_nms": [
+    1e-05,
+    1e-05,
+    1.5e-05
+  ],
+  "ground_clearance_m": 0.04,
+  "flow_radians_per_count": 0.002131944,
+  "flow_rotation_scale": 1.52688705,
+  "flow_delay_ms": 48,
+  "gyro_bias_rad_s": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "accel_bias_g": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "gyro_noise_rad_s": 0.0,
+  "accel_noise_g": 0.0,
+  "range_noise_m": 0.0,
+  "baro_noise_m": 0.0,
+  "magnetic_world": [
+    50.0,
+    0.0,
+    20.0
+  ]
+}

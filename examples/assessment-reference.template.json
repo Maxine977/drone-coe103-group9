@@ -1,0 +1,13 @@
+{
+  "kind": "independent",
+  "source": "",
+  "control_position_source": "onboard optical flow",
+  "uncertainty_m": null,
+  "validation_record": "",
+  "time_alignment_record": "",
+  "firmware_sha256": "",
+  "parameters_sha256": "",
+  "batch_id": "",
+  "attempt_id": "",
+  "uploaded_plan_record": ""
+}

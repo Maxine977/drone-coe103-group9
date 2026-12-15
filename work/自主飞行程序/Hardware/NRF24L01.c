@@ -28,6 +28,11 @@ uint8_t NRF24L01_TxAddress[5] = {0x11, 0x22, 0x33, 0x44, 0x55};		//发送地址�
 #define NRF24L01_TX_PACKET_WIDTH		32							//发送数据包宽度，范围：1~32字节
 uint8_t NRF24L01_TxPacket[NRF24L01_TX_PACKET_WIDTH];				//发送数据包
 
+uint8_t NRF24L01_PcAddress[5]={0x91,0x92,0x93,0x94,0x95};
+uint8_t NRF24L01_RxPipe;
+static uint8_t AsyncTxBusy;
+static uint32_t AsyncTxStarted;
+
 /*接收部分*/
 uint8_t NRF24L01_RxAddress[5] = {0x11, 0x22, 0x33, 0x44, 0x55};		//接收通道0地址，固定5字节
 #define NRF24L01_RX_PACKET_WIDTH		32							//接收通道0数据包宽度，范围：1~32字节
@@ -516,6 +521,7 @@ void NRF24L01_Tx(void)
   */
 void NRF24L01_Init(void)
 {
+    AsyncTxBusy=0;
 	/*先调用底层的端口初始化*/
 	NRF24L01_GPIO_Init();
 	
@@ -523,7 +529,7 @@ void NRF24L01_Init(void)
 	/*以下配置通信双方必须保持一致，否则无法进行通信*/
 	NRF24L01_WriteReg(NRF24L01_CONFIG, 0x08);		//配置寄存器，不屏蔽中断，使能CRC，CRC为1字节，PWR_UP = 0，PRIM_RX = 0
 	NRF24L01_WriteReg(NRF24L01_EN_AA, 0x3F);		//使能自动应答，开启接收通道0~通道5的自动应答
-	NRF24L01_WriteReg(NRF24L01_EN_RXADDR, 0x01);	//使能接收通道，只开启接收通道0
+	NRF24L01_WriteReg(NRF24L01_EN_RXADDR, 0x03);	//使能接收通道，只开启接收通道0
 	NRF24L01_WriteReg(NRF24L01_SETUP_AW, 0x03);		//设置地址宽度，地址宽度为5字节
 	NRF24L01_WriteReg(NRF24L01_SETUP_RETR, 0x03);	//设置自动重传，间隔250us，重传3次
 	NRF24L01_WriteReg(NRF24L01_RF_CH, 0x02);		//射频通道，频率为(2400 + 2)MHz = 2.402GHz
@@ -531,6 +537,8 @@ void NRF24L01_Init(void)
 	
 	/*接收通道0的数据包宽度，设置为宏定义NRF24L01_RX_PACKET_WIDTH指定的值*/
 	NRF24L01_WriteReg(NRF24L01_RX_PW_P0, NRF24L01_RX_PACKET_WIDTH);
+    NRF24L01_WriteReg(NRF24L01_RX_PW_P1,32);
+    NRF24L01_WriteRegs(NRF24L01_RX_ADDR_P1,NRF24L01_PcAddress,5);
 	
 	/*接收通道0地址，设置为全局数组NRF24L01_RxAddress指定的地址，地址宽度固定为5字节*/
 	NRF24L01_WriteRegs(NRF24L01_RX_ADDR_P0, NRF24L01_RxAddress, 5);
@@ -645,6 +653,7 @@ uint8_t NRF24L01_Receive(void)
 {
 	uint8_t Status, Config;
 	uint8_t ReceiveFlag;
+	if (AsyncTxBusy) return 0;
 	
 	/*读取状态寄存器，保存至Status变量*/
 	Status = NRF24L01_ReadStatus();
@@ -663,18 +672,19 @@ uint8_t NRF24L01_Receive(void)
 		ReceiveFlag = 2;				//状态寄存器的值不合法，置标志位为2
 		NRF24L01_Init();				//接收出错，重新初始化一次设备，这样有助于设备从错误中恢复正常
 	}
-	else if ((Status & 0x40) == 0x40)	//状态寄存器位6（RX_DR）为1
+	else if ((NRF24L01_ReadReg(NRF24L01_FIFO_STATUS) & 0x01) == 0)	//状态寄存器位6（RX_DR）为1
 	{
 		ReceiveFlag = 1;				//接收到数据，置标志位为1
 		
 		/*读接收有效载荷，存放在全局数组NRF24L01_RxPacket中，数据宽度为NRF24L01_RX_PACKET_WIDTH*/
-		NRF24L01_ReadRxPayload(NRF24L01_RxPacket, NRF24L01_RX_PACKET_WIDTH);
+		NRF24L01_RxPipe=(NRF24L01_ReadStatus()>>1)&7U;
+        NRF24L01_ReadRxPayload(NRF24L01_RxPacket, NRF24L01_RX_PACKET_WIDTH);
 		
 		/*给状态寄存器的位6（RX_DR）写1，清标志位*/
 		NRF24L01_WriteReg(NRF24L01_STATUS, 0x40);
 
 		/*清空Rx FIFO的所有数据*/
-		NRF24L01_FlushRx();
+		/* Keep remaining FIFO packets; next call checks FIFO_STATUS, not RX_DR. */
 	}
 	else
 	{
@@ -703,3 +713,26 @@ void NRF24L01_UpdateRxAddress(void)
 
 /*****************江协科技|版权所有****************/
 /*****************jiangxiekeji.com*****************/
+
+uint8_t NRF24L01_SendStart(uint32_t now_ms) {
+    if(AsyncTxBusy) return 0;
+    NRF24L01_W_CE(0);NRF24L01_WriteReg(NRF24L01_STATUS,0x30);NRF24L01_FlushTx();
+    NRF24L01_WriteRegs(NRF24L01_TX_ADDR,NRF24L01_TxAddress,5);
+    NRF24L01_WriteRegs(NRF24L01_RX_ADDR_P0,NRF24L01_TxAddress,5);
+    NRF24L01_WriteTxPayload(NRF24L01_TxPacket,NRF24L01_TX_PACKET_WIDTH);
+    AsyncTxStarted=now_ms;AsyncTxBusy=1;NRF24L01_Tx();return 1;
+}
+uint8_t NRF24L01_SendPoll(uint32_t now_ms) {
+    uint8_t s,result=0;
+    if(!AsyncTxBusy) return 0;
+    s=NRF24L01_ReadStatus();
+    if(s==0xff || (s&0x30)==0x30) result=3;
+    else if(s&0x10)result=2;
+    else if(s&0x20)result=1;
+    else if((uint32_t)(now_ms-AsyncTxStarted)>=4U)result=4;
+    if(!result)return 0;
+    NRF24L01_W_CE(0);NRF24L01_WriteReg(NRF24L01_STATUS,0x30);NRF24L01_FlushTx();
+    NRF24L01_WriteRegs(NRF24L01_RX_ADDR_P0,NRF24L01_RxAddress,5);NRF24L01_Rx();AsyncTxBusy=0;
+    return result;
+}
+uint8_t NRF24L01_IsBusy(void) { return AsyncTxBusy; }

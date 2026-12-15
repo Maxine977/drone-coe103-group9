@@ -1,22 +1,22 @@
 #include "stm32f10x.h"                  // Device header
 #include "Delay.h"
+#include "Perf.h"
 
-void MyI2C_W_SCL(uint8_t BitValue)
-{
-	GPIO_WriteBit(GPIOA, GPIO_Pin_11, (BitAction)BitValue);
+static uint8_t BusFault;
+uint8_t MyI2C_GetError(void) { return BusFault; }
+void MyI2C_ClearError(void) { BusFault=0; }
+void MyI2C_W_SCL(uint8_t high) {
+    uint32_t limit=720;
+    if(BusFault) return;
+    GPIOA->BSRR=high?(1UL<<11):(1UL<<(11+16));
+    if(high) {
+        while(!(GPIOA->IDR&(1UL<<11)) && limit) --limit;
+        if(!limit) BusFault=1;
+    }
+    Perf_DelayCycles(100);
 }
-
-void MyI2C_W_SDA(uint8_t BitValue)
-{
-	GPIO_WriteBit(GPIOA, GPIO_Pin_12, (BitAction)BitValue);
-}
-
-uint8_t MyI2C_R_SDA(void)
-{
-	uint8_t BitValue;
-	BitValue = GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_12);
-	return BitValue;
-}
+void MyI2C_W_SDA(uint8_t high) { GPIOA->BSRR=high?(1UL<<12):(1UL<<(12+16)); }
+uint8_t MyI2C_R_SDA(void) { return (GPIOA->IDR&(1UL<<12))?1:0; }
 
 void MyI2C_Init(void)
 {
@@ -41,6 +41,8 @@ void MyI2C_Start(void)
 
 void MyI2C_Stop(void)
 {
+	/* Release both open-drain pins even after a clock-stretch timeout. */
+	if(BusFault) { GPIOA->BSRR=GPIO_Pin_11|GPIO_Pin_12;return; }
 	MyI2C_W_SDA(0);
 	MyI2C_W_SCL(1);
 	MyI2C_W_SDA(1);
@@ -84,7 +86,7 @@ uint8_t MyI2C_ReceiveAck(void)
 	MyI2C_W_SCL(1);
 	AckBit = MyI2C_R_SDA();
 	MyI2C_W_SCL(0);
-	return AckBit;
+	return BusFault?1:AckBit;
 }
 
 void MyI2C_WriteReg(uint8_t SlaveAddress, uint8_t RegAddress, uint8_t Data)

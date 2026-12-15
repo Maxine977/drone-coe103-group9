@@ -52,7 +52,7 @@ def main():
         return 1
     out_dir = os.path.join(HERE, "results")
     os.makedirs(out_dir, exist_ok=True)
-    print(f"{'case':<22}{'done':>5}{'path RMS':>10}{'node xy':>9}{'node h':>8}{'score/15':>10}{'worst':>7}")
+    print(f"{'case':<22}{'done':>5}{'path RMS':>10}{'node xy':>9}{'node h':>8}{'score/10':>10}{'worst':>7}")
     for i, (name, scale, noise, drift) in enumerate(CASES):
         runs = [run_case(i, scale, noise, drift, s, out_dir) for s in SEEDS]
         res = [r for r, _ in runs]

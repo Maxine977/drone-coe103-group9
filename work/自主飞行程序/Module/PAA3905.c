@@ -3,13 +3,19 @@
 #include "PAA3905.h"
 #include "PAA3905_Reg.h"
 #include "Delay.h"
+#include "Perf.h"
+static uint8_t ConfigFault,Configured;
+uint8_t PAA3905_IsReady(void) { return Configured; }
 
 void PAA3905_WriteReg(uint8_t RegAddress, uint8_t Data)
 {
 	MySPI_Start();
 	MySPI_SwapByte(RegAddress | 0x80);
 	MySPI_SwapByte(Data);
+	Perf_DelayUs(2);
 	MySPI_Stop();
+	if(MySPI_GetFault())ConfigFault=1;
+	Perf_DelayUs(9);
 }
 
 uint8_t PAA3905_ReadReg(uint8_t RegAddress)
@@ -17,13 +23,16 @@ uint8_t PAA3905_ReadReg(uint8_t RegAddress)
 	uint8_t Data;
 	MySPI_Start();
 	MySPI_SwapByte(RegAddress);
+	Perf_DelayUs(2);
 	Data = MySPI_SwapByte(0xFF);
 	MySPI_Stop();
+	if(MySPI_GetFault())ConfigFault=1;
 	return Data;
 }
 
 void PAA3905_Init(void)
 {
+	ConfigFault=Configured=0;
 	MySPI_Init();
 	
 	PAA3905_WriteReg(PAA3905_POWER_UP_RESET, 0x5A);
@@ -38,6 +47,10 @@ void PAA3905_Init(void)
 	
 	PAA3905_StandardDetectionSetting();
 	PAA3905_AutomaticSwitchingMode012();
+    uint8_t id=PAA3905_ReadReg(PAA3905_PRODUCT_ID),inverse=PAA3905_ReadReg(0x5f);
+    uint8_t orientation=PAA3905_ReadReg(0x5b);
+    PAA3905_WriteReg(0x7f,8);uint8_t mode=PAA3905_ReadReg(0x68);PAA3905_WriteReg(0x7f,0);
+    Configured=!ConfigFault&&id==0xa2&&inverse==0x5d&&orientation==0xa0&&mode==2;
 }
 
 uint8_t PAA3905_GetID(void)
@@ -70,6 +83,7 @@ void PAA3905_BurstGet(int16_t *DeltaX, int16_t *DeltaY, uint8_t *Squal, uint32_t
 	uint8_t BYTE[14];
 	MySPI_Start();
 	MySPI_SwapByte(PAA3905_MOTION_BURST);
+	Perf_DelayUs(2);
 	for (uint8_t i = 0; i < 14; i ++)
 	{
 		BYTE[i] = MySPI_SwapByte(0xFF);

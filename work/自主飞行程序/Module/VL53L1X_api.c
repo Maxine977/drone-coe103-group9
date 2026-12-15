@@ -184,10 +184,14 @@ VL53L1X_ERROR VL53L1X_SensorInit(uint16_t dev)
 	for (Addr = 0x2D; Addr <= 0x87; Addr++){
 		status |= VL53L1_WrByte(dev, Addr, VL51L1X_DEFAULT_CONFIGURATION[Addr - 0x2D]);
 	}
+	if (status) return status;
 	status |= VL53L1X_StartRanging(dev);
+	if (status) return status;
 	while (tmp == 0)
 	{
 		status = VL53L1X_CheckForDataReady(dev, &tmp);
+		if (status) return status;
+		if (tmp) break;
 		timeout_counter++;
 		if (timeout_counter >= 1000)
 		{
@@ -195,6 +199,7 @@ VL53L1X_ERROR VL53L1X_SensorInit(uint16_t dev)
 			return status;
 		}
 		status = VL53L1_WaitMs(dev, 1);
+		if (status) return status;
 	}
 	status |= VL53L1X_ClearInterrupt(dev);
 	status |= VL53L1X_StopRanging(dev);
@@ -273,50 +278,51 @@ VL53L1X_ERROR VL53L1X_SetTimingBudgetInMs(uint16_t dev, uint16_t TimingBudgetInM
 	VL53L1X_ERROR  status=0;
 
 	status |= VL53L1X_GetDistanceMode(dev, &DM);
+	if (status) return status;
 	if (DM == 0)
 		return 1;
 	else if (DM == 1) {	/* Short DistanceMode */
 		switch (TimingBudgetInMs) {
 		case 15: /* only available in short distance mode */
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x01D);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x0027);
 			break;
 		case 20:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x0051);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x006E);
 			break;
 		case 33:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x00D6);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x006E);
 			break;
 		case 50:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x1AE);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x01E8);
 			break;
 		case 100:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x02E1);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x0388);
 			break;
 		case 200:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x03E1);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x0496);
 			break;
 		case 500:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x0591);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x05C1);
 			break;
 		default:
@@ -326,39 +332,39 @@ VL53L1X_ERROR VL53L1X_SetTimingBudgetInMs(uint16_t dev, uint16_t TimingBudgetInM
 	} else {
 		switch (TimingBudgetInMs) {
 		case 20:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x001E);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x0022);
 			break;
 		case 33:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x0060);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x006E);
 			break;
 		case 50:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x00AD);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x00C6);
 			break;
 		case 100:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x01CC);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x01EA);
 			break;
 		case 200:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x02D9);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x02F8);
 			break;
 		case 500:
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI,
 					0x048F);
-			VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
+			status |= VL53L1_WrWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_B_HI,
 					0x04A4);
 			break;
 		default:
@@ -375,6 +381,7 @@ VL53L1X_ERROR VL53L1X_GetTimingBudgetInMs(uint16_t dev, uint16_t *pTimingBudget)
 	VL53L1X_ERROR status = 0;
 
 	status |= VL53L1_RdWord(dev, RANGE_CONFIG__TIMEOUT_MACROP_A_HI, &Temp);
+	if (status) return status;
 	switch (Temp) {
 		case 0x001D :
 			*pTimingBudget = 15;
@@ -420,20 +427,20 @@ VL53L1X_ERROR VL53L1X_SetDistanceMode(uint16_t dev, uint16_t DM)
 		return 1;
 	switch (DM) {
 	case 1:
-		status = VL53L1_WrByte(dev, PHASECAL_CONFIG__TIMEOUT_MACROP, 0x14);
-		status = VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_A, 0x07);
-		status = VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_B, 0x05);
-		status = VL53L1_WrByte(dev, RANGE_CONFIG__VALID_PHASE_HIGH, 0x38);
-		status = VL53L1_WrWord(dev, SD_CONFIG__WOI_SD0, 0x0705);
-		status = VL53L1_WrWord(dev, SD_CONFIG__INITIAL_PHASE_SD0, 0x0606);
+		status |= VL53L1_WrByte(dev, PHASECAL_CONFIG__TIMEOUT_MACROP, 0x14);
+		status |= VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_A, 0x07);
+		status |= VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_B, 0x05);
+		status |= VL53L1_WrByte(dev, RANGE_CONFIG__VALID_PHASE_HIGH, 0x38);
+		status |= VL53L1_WrWord(dev, SD_CONFIG__WOI_SD0, 0x0705);
+		status |= VL53L1_WrWord(dev, SD_CONFIG__INITIAL_PHASE_SD0, 0x0606);
 		break;
 	case 2:
-		status = VL53L1_WrByte(dev, PHASECAL_CONFIG__TIMEOUT_MACROP, 0x0A);
-		status = VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_A, 0x0F);
-		status = VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_B, 0x0D);
-		status = VL53L1_WrByte(dev, RANGE_CONFIG__VALID_PHASE_HIGH, 0xB8);
-		status = VL53L1_WrWord(dev, SD_CONFIG__WOI_SD0, 0x0F0D);
-		status = VL53L1_WrWord(dev, SD_CONFIG__INITIAL_PHASE_SD0, 0x0E0E);
+		status |= VL53L1_WrByte(dev, PHASECAL_CONFIG__TIMEOUT_MACROP, 0x0A);
+		status |= VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_A, 0x0F);
+		status |= VL53L1_WrByte(dev, RANGE_CONFIG__VCSEL_PERIOD_B, 0x0D);
+		status |= VL53L1_WrByte(dev, RANGE_CONFIG__VALID_PHASE_HIGH, 0xB8);
+		status |= VL53L1_WrWord(dev, SD_CONFIG__WOI_SD0, 0x0F0D);
+		status |= VL53L1_WrWord(dev, SD_CONFIG__INITIAL_PHASE_SD0, 0x0E0E);
 		break;
 	default:
 		status = 1;
@@ -447,41 +454,33 @@ VL53L1X_ERROR VL53L1X_SetDistanceMode(uint16_t dev, uint16_t DM)
 
 VL53L1X_ERROR VL53L1X_GetDistanceMode(uint16_t dev, uint16_t *DM)
 {
-	uint8_t TempDM, status=0;
-
-	status |= VL53L1_RdByte(dev,PHASECAL_CONFIG__TIMEOUT_MACROP, &TempDM);
-	if (TempDM == 0x14)
-		*DM=1;
-	if(TempDM == 0x0A)
-		*DM=2;
-	return status;
+    uint8_t value;VL53L1X_ERROR status=VL53L1_RdByte(dev,PHASECAL_CONFIG__TIMEOUT_MACROP,&value);
+    if(status)return status;
+    *DM=value==0x14?1:value==0x0a?2:0;
+    return *DM?0:1;
 }
 
-VL53L1X_ERROR VL53L1X_SetInterMeasurementInMs(uint16_t dev, uint32_t InterMeasMs)
+VL53L1X_ERROR VL53L1X_SetInterMeasurementInMs(uint16_t dev, uint32_t ms)
 {
-	uint16_t ClockPLL;
-	VL53L1X_ERROR status = 0;
-
-	status |= VL53L1_RdWord(dev, VL53L1_RESULT__OSC_CALIBRATE_VAL, &ClockPLL);
-	ClockPLL = ClockPLL&0x3FF;
-	VL53L1_WrDWord(dev, VL53L1_SYSTEM__INTERMEASUREMENT_PERIOD,
-			(uint32_t)(ClockPLL * InterMeasMs * 1.075));
-	return status;
-
+    uint16_t pll;VL53L1X_ERROR status=VL53L1_RdWord(dev,VL53L1_RESULT__OSC_CALIBRATE_VAL,&pll);
+    if(status)return status;
+    pll&=0x3ff;if(!pll)return 1;
+    float ticks=(float)pll*(float)ms*1.075f;
+    if(!(ticks>=0&&ticks<4294967040.0f))return 1;
+    return VL53L1_WrDWord(dev,VL53L1_SYSTEM__INTERMEASUREMENT_PERIOD,(uint32_t)ticks);
 }
 
-VL53L1X_ERROR VL53L1X_GetInterMeasurementInMs(uint16_t dev, uint16_t *pIM)
+VL53L1X_ERROR VL53L1X_GetInterMeasurementInMs(uint16_t dev, uint16_t *ms)
 {
-	uint16_t ClockPLL;
-	VL53L1X_ERROR status = 0;
-	uint32_t tmp;
-
-	status |= VL53L1_RdDWord(dev,VL53L1_SYSTEM__INTERMEASUREMENT_PERIOD, &tmp);
-	*pIM = (uint16_t)tmp;
-	status |= VL53L1_RdWord(dev, VL53L1_RESULT__OSC_CALIBRATE_VAL, &ClockPLL);
-	ClockPLL = ClockPLL&0x3FF;
-	*pIM= (uint16_t)(*pIM/(ClockPLL*1.065));
-	return status;
+    uint16_t pll;uint32_t ticks;
+    VL53L1X_ERROR status=VL53L1_RdDWord(dev,VL53L1_SYSTEM__INTERMEASUREMENT_PERIOD,&ticks);
+    if(status)return status;
+    status=VL53L1_RdWord(dev,VL53L1_RESULT__OSC_CALIBRATE_VAL,&pll);
+    if(status)return status;
+    pll&=0x3ff;if(!pll)return 1;
+    float result=(float)ticks/((float)pll*1.075f);
+    if(!(result>=0&&result<65535.0f))return 1;
+    *ms=(uint16_t)(result+.5f);return 0;
 }
 
 VL53L1X_ERROR VL53L1X_BootState(uint16_t dev, uint8_t *state)

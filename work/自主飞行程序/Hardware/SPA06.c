@@ -1,6 +1,9 @@
 #include "stm32f10x.h"                  // Device header
 #include "MyI2C.h"
+#include "SensorHub.h"
 #include "SPA06_Reg.h"
+#include "SPA06.h"
+#include "Delay.h"
 #include <math.h>
 
 #define SPA06_ADDRESS		0xEC
@@ -18,12 +21,16 @@ static int16_t c0, c1;						//12bit
 static int32_t c00, c10;					//20bit
 static int16_t c01, c11, c20, c21, c30;		//16bit
 static int16_t c31, c40;					//12bit
+static uint8_t Calibrated;
 
-void SPA06_ReadCali(void)
+static uint8_t read_calibration(void)
 {
 	uint8_t Cali[21];
 	
-	MyI2C_ReadRegs(SPA06_ADDRESS, SPA06_COEF, Cali, 21);
+	if (!SensorBus_Read(SPA06_ADDRESS, SPA06_COEF, Cali, 21)) return 0;
+    unsigned nonzero=0,nonff=0;
+    for(unsigned i=0;i<21;++i){nonzero|=Cali[i];nonff|=(unsigned)(Cali[i]^0xff);}
+    if(!nonzero||!nonff)return 0;
 	
 	c0 = (Cali[0] << 4) | (Cali[1] >> 4);
 	if(c0 & 0x0800) c0 |= 0xF000;
@@ -48,18 +55,28 @@ void SPA06_ReadCali(void)
 	
     c40 = ((Cali[19] & 0x0F) << 8) | Cali[20];
 	if(c40 & 0x0800) c40 |= 0xF000;
+    return 1;
 }
 
 void SPA06_Init(void)
 {
-	MyI2C_Init();
-	
-	SPA06_ReadCali();
-	
-	MyI2C_WriteReg(SPA06_ADDRESS, SPA06_PRS_CFG, 0x54);
-	MyI2C_WriteReg(SPA06_ADDRESS, SPA06_TMP_CFG, 0x50);
-	MyI2C_WriteReg(SPA06_ADDRESS, SPA06_CFG_REG, 0x04);
-	MyI2C_WriteReg(SPA06_ADDRESS, SPA06_MEAS_CFG, 0x07);	
+    MyI2C_Init();(void)SPA06_InitChecked();
+}
+uint8_t SPA06_InitChecked(void) {
+    uint8_t id,status;unsigned n;Calibrated=0;
+    if(!SensorBus_Read(SPA06_ADDRESS,SPA06_ID,&id,1)||id!=0x11)return 0;
+    for(n=0;n<50;++n){
+        if(!SensorBus_Read(SPA06_ADDRESS,SPA06_MEAS_CFG,&status,1))return 0;
+        if((status&0xc0)==0xc0)break;
+        Delay_ms(1);
+    }
+    if(n==50||!read_calibration())return 0;
+    Calibrated=SensorBus_Configure(SPA06_ADDRESS,SPA06_MEAS_CFG,0,7)&&
+        SensorBus_Configure(SPA06_ADDRESS,SPA06_PRS_CFG,0x54,0x7f)&&
+        SensorBus_Configure(SPA06_ADDRESS,SPA06_TMP_CFG,0x50,0x7f)&&
+        SensorBus_Configure(SPA06_ADDRESS,SPA06_CFG_REG,0x04,0xff)&&
+        SensorBus_Configure(SPA06_ADDRESS,SPA06_MEAS_CFG,0x07,7);
+    return Calibrated;
 }
 
 uint8_t SPA06_GetID(void)
@@ -67,14 +84,14 @@ uint8_t SPA06_GetID(void)
 	return MyI2C_ReadReg(SPA06_ADDRESS, SPA06_ID);
 }
 
-void SPA06_GetData(float *P, float *T)
+uint8_t SPA06_GetDataChecked(float *P, float *T)
 {
 	uint8_t Data[6];
 	int32_t Praw, Traw;
 	float Praw_sc, Traw_sc;
 	float Pcomp, Tcomp;
 	
-	MyI2C_ReadRegs(SPA06_ADDRESS, SPA06_PSR_B2, Data, 6);
+	if (!P||!T||!Calibrated||!SensorBus_Read(SPA06_ADDRESS, SPA06_PSR_B2, Data, 6))return 0;
 	
 	Praw = (Data[0] << 16) | (Data[1] << 8) | (Data[2]);
 	Traw = (Data[3] << 16) | (Data[4] << 8) | (Data[5]);
@@ -94,6 +111,9 @@ void SPA06_GetData(float *P, float *T)
 	
 	Tcomp = c0 * 0.5f + c1 * Traw_sc;
 	
+    if(!(Pcomp>30000&&Pcomp<120000&&Tcomp>=-40&&Tcomp<=85))return 0;
 	*P = Pcomp;
 	*T = Tcomp;
+    return 1;
 }
+void SPA06_GetData(float *P,float *T) { if(!SPA06_GetDataChecked(P,T)){if(P)*P=0;if(T)*T=0;} }

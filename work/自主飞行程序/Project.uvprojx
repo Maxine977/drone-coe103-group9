@@ -10,15 +10,15 @@
       <TargetName>Target 1</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
-      <pCCUsed>5060528::V5.06 update 5 (build 528)::ARMCC</pCCUsed>
-      <uAC6>0</uAC6>
+      <pCCUsed>6240000::V6.24::ARMCLANG</pCCUsed>
+      <uAC6>1</uAC6>
       <TargetOption>
         <TargetCommonOption>
           <Device>STM32F103C8</Device>
           <Vendor>STMicroelectronics</Vendor>
           <PackID>Keil.STM32F1xx_DFP.2.4.1</PackID>
           <PackURL>https://www.keil.com/pack/</PackURL>
-          <Cpu>IRAM(0x20000000,0x5000) IROM(0x08000000,0x10000) CPUTYPE("Cortex-M3") CLOCK(12000000) ELITTLE</Cpu>
+          <Cpu>IRAM(0x20000000,0x5000) IROM(0x08000000,0xF800) CPUTYPE("Cortex-M3") CLOCK(12000000) ELITTLE</Cpu>
           <FlashUtilSpec></FlashUtilSpec>
           <StartupFile></StartupFile>
           <FlashDriverDll>UL2CM3(-S0 -C0 -P0 -FD20000000 -FC1000 -FN1 -FF0STM32F10x_128 -FS08000000 -FL020000 -FP0($$Device:STM32F103C8$Flash\STM32F10x_128.FLM))</FlashDriverDll>
@@ -187,7 +187,7 @@
             <hadIRAM2>0</hadIRAM2>
             <hadIROM2>0</hadIROM2>
             <StupSel>8</StupSel>
-            <useUlib>0</useUlib>
+            <useUlib>1</useUlib>
             <EndSel>0</EndSel>
             <uLtcg>0</uLtcg>
             <nSecure>0</nSecure>
@@ -249,7 +249,7 @@
               <IROM>
                 <Type>1</Type>
                 <StartAddress>0x8000000</StartAddress>
-                <Size>0x10000</Size>
+                <Size>0xF800</Size>
               </IROM>
               <XRAM>
                 <Type>0</Type>
@@ -274,7 +274,7 @@
               <OCR_RVCT4>
                 <Type>1</Type>
                 <StartAddress>0x8000000</StartAddress>
-                <Size>0x10000</Size>
+                <Size>0xF800</Size>
               </OCR_RVCT4>
               <OCR_RVCT5>
                 <Type>1</Type>
@@ -329,12 +329,12 @@
             <v6LangP>1</v6LangP>
             <vShortEn>1</vShortEn>
             <vShortWch>1</vShortWch>
-            <v6Lto>0</v6Lto>
+            <v6Lto>1</v6Lto>
             <v6WtE>0</v6WtE>
             <v6Rtti>0</v6Rtti>
             <VariousControls>
-              <MiscControls>--no-multibyte-chars</MiscControls>
-              <Define>USE_STDPERIPH_DRIVER</Define>
+              <MiscControls>-Oz -funsigned-char -ffunction-sections -fdata-sections -fno-exceptions</MiscControls>
+              <Define>USE_STDPERIPH_DRIVER,STM32F10X_MD,G9_SYNCHRONOUS_DELAYED=0</Define>
               <Undefine></Undefine>
               <IncludePath>.\Start;.\Library;.\User;.\System;.\Hardware;.\Module</IncludePath>
             </VariousControls>
@@ -363,14 +363,14 @@
             <Rwpi>0</Rwpi>
             <noStLib>0</noStLib>
             <RepFail>1</RepFail>
-            <useFile>0</useFile>
+            <useFile>1</useFile>
             <TextAddressRange>0x08000000</TextAddressRange>
             <DataAddressRange>0x20000000</DataAddressRange>
             <pXoBase></pXoBase>
-            <ScatterFile></ScatterFile>
+            <ScatterFile>..\..\firmware\stm32f103c8.sct</ScatterFile>
             <IncludeLibs></IncludeLibs>
             <IncludeLibsPath></IncludeLibsPath>
-            <Misc></Misc>
+            <Misc>--entry=Reset_Handler --strict</Misc>
             <LinkerInputFile></LinkerInputFile>
             <DisabledWarnings></DisabledWarnings>
           </LDads>
@@ -386,9 +386,9 @@
               <FilePath>.\Start\startup_stm32f10x_md.s</FilePath>
             </File>
             <File>
-              <FileName>core_cm3.c</FileName>
+              <FileName>PlatformIntrinsics.c</FileName>
               <FileType>1</FileType>
-              <FilePath>.\Start\core_cm3.c</FilePath>
+              <FilePath>.\System\PlatformIntrinsics.c</FilePath>
             </File>
             <File>
               <FileName>core_cm3.h</FileName>
@@ -971,9 +971,9 @@
               <FilePath>.\User\IMU.h</FilePath>
             </File>
             <File>
-              <FileName>PID.c</FileName>
-              <FileType>1</FileType>
-              <FilePath>.\User\PID.c</FilePath>
+              <FileName>PID.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\PID.cpp</FilePath>
             </File>
             <File>
               <FileName>PID.h</FileName>
@@ -1022,7 +1022,7 @@
             </File>
           </Files>
         </Group>
-      </Groups>
+      <Group><GroupName>Group9 Core</GroupName><Files><File><FileName>FlightCore.cpp</FileName><FileType>8</FileType><FilePath>.\User\FlightCore.cpp</FilePath></File><File><FileName>SensorHub.c</FileName><FileType>1</FileType><FilePath>.\Hardware\SensorHub.c</FilePath></File><File><FileName>Perf.c</FileName><FileType>1</FileType><FilePath>.\System\Perf.c</FilePath></File><File><FileName>Control.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Control.cpp</FilePath></File><File><FileName>Estimation.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Estimation.cpp</FilePath></File><File><FileName>NavigationWorker.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\NavigationWorker.cpp</FilePath></File><File><FileName>DelayedAxis.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\DelayedAxis.cpp</FilePath></File><File><FileName>FlowGeometry.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\FlowGeometry.cpp</FilePath></File><File><FileName>DelayedHorizontal.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\DelayedHorizontal.cpp</FilePath></File><File><FileName>Flow.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Flow.cpp</FilePath></File><File><FileName>Math.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Math.cpp</FilePath></File><File><FileName>Mission.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Mission.cpp</FilePath></File></Files></Group><Group><GroupName>Group9 Link</GroupName><Files><File><FileName>FlightLink.cpp</FileName><FileType>8</FileType><FilePath>.\User\FlightLink.cpp</FilePath></File><File><FileName>Telemetry.cpp</FileName><FileType>8</FileType><FilePath>.\User\Telemetry.cpp</FilePath></File><File><FileName>ConfigJournal.cpp</FileName><FileType>8</FileType><FilePath>.\System\ConfigJournal.cpp</FilePath></File><File><FileName>Config.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Config.cpp</FilePath></File><File><FileName>Journal.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Journal.cpp</FilePath></File><File><FileName>Protocol.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Protocol.cpp</FilePath></File><File><FileName>Service.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Service.cpp</FilePath></File></Files></Group></Groups>
     </Target>
   </Targets>
 

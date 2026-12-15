@@ -28,7 +28,7 @@
 #include <string.h>
 #include <stdlib.h>
 
-extern uint8_t DebugFlag;
+extern volatile uint8_t DebugFlag;
 extern int16_t AXOffset, AYOffset, AZOffset, GXOffset, GYOffset, GZOffset;
 extern uint8_t RxData;
 extern uint8_t RxMode;

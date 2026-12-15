@@ -425,6 +425,16 @@ void OLED_Update(void)
 	}
 }
 
+/* One independently addressed 16-byte slice. The foreground keeps the
+ * framebuffer stable until slices 0..63 have been sent. */
+void OLED_UpdateSlice(uint8_t slice)
+{
+    if(slice>=64U)return;
+    uint8_t page=(uint8_t)(slice>>3),x=(uint8_t)((slice&7U)*16U);
+    OLED_SetCursor(page,x);
+    OLED_WriteData(&OLED_DisplayBuf[page][x],16);
+}
+
 /**
   * 函    数：将OLED显存数组部分更新到OLED屏幕
   * 参    数：X 指定区域左上角的横坐标，范围：-32768~32767，屏幕区域：0~127

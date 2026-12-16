@@ -22,6 +22,10 @@ typedef struct {
     float rates[9], angles[9], velocities[9]; /* axis-major target, actual, output */
     float throttle, pressure, temperature, baro_height, range;
     FC_NavDiagnostics_t navigation;
+    float roll_trim, pitch_trim;
+    int16_t offsets[4], zero_detail;
+    uint16_t zero_count;
+    uint8_t zero_mode, zero_reason;
 } Telemetry_t;
 
 /* Fixed 18-byte groups. Invalid float -> reserved integer sentinel, never zero. */

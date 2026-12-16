@@ -4,6 +4,19 @@ const titles={overview:'飞行监测',sensors:'传感器与控制环',mission:'�
 const states=['待机','起飞','航段跟踪','航点停留','降落','完成','故障','返航','等待观测'];
 const fastGroups={position_control:'位置环',scope_roll:'横滚角速度',scope_pitch:'俯仰角速度',scope_yaw:'偏航角速度',scope_accel:'三轴加速度',scope_gyro:'三轴陀螺仪'};
 const groups={...fastGroups,status:'飞行状态',attitude:'姿态',raw_imu:'IMU 原始计数',navigation:'位置与速度 / SI',target:'位置环目标 / SI',motors:'电机与混控',flow:'光流与测距',timing:'运行耗时',rate_control:'角速度环',velocity_control:'速度环',magnetic:'磁场',barometer:'气压与高度',attitude_control:'姿态环',link:'通信统计',origin:'任务原点',calibrated_imu:'标定后 IMU',resources:'遥控间隔与栈水位',phases:'中断分相位耗时',sensor_health:'传感器启动与采样',navigation_health:'延迟融合与观测队列',flow_health:'光流拒收与陀螺预计算'};
+groups.zero_health='微调与静置校准';
+function zeroDetail(v){
+  if(!v)return '暂无有效微调回读。请确认飞控支持第 59 组。';
+  const modes=['本次开机尚未校准','正在采样','正在保存','已保存','采样中止','条件不满足','写入失败','已取消'];
+  const axes=['AX','AY','AZ','GX','GY','GZ'];
+  const reasons={13:'采样间隔异常',14:'IMU 缺样',15:'未停机',16:'摇杆未回中',17:'IMU 未就绪',18:'电池电压不足',19:'参数 19 或 20 已启用'};
+  const r=v.zero_reason;
+  const reason=r>=1&&r<=6?axes[r-1]+' 原始值超限（'+v.zero_detail+'）':
+    r>=7&&r<=12?axes[r-7]+' 波动过大（极差 '+v.zero_detail+'）':reasons[r];
+  return ['横滚微调 '+format(v.roll_trim_deg)+'°','俯仰微调 '+format(v.pitch_trim_deg)+'°',
+    'Z 轴零偏 '+v.az_offset+' 计数',modes[v.zero_mode]||'未知状态',
+    v.zero_mode===1?v.zero_count+' / 1024':reason].filter(Boolean).join(' · ');
+}
 let state={},token='',catalog=[],catalogCount=undefined,parameterValues={},parameterEdits={},calibrationReport=null,activeView='overview',renderBusy=false;
 let mission={waypoints:[[5,0,.477],[5,5,.477],[0,5,.477],[0,0,.477]],cruise_height:.477,speed:.2,acceleration:.3,dwell:2,fence:6,timeout:240};
 const format=(v,n=2)=>v==null||!Number.isFinite(v)?'—':v.toFixed(n);
@@ -290,6 +303,7 @@ function render(){
   syncTools();
   const zeroBusy=state.zero_result==='QUEUED';
   $('imu-zero').disabled=!state.connected||!state.owner||!state.zero_supported||state.saving!=null||state.unresolved!=null||zeroBusy||state.latest.status?.values.run_state!==0;
+  text($('zero-detail'),zeroDetail(fresh('zero_health')?latest('zero_health'):null));
   const zeroMsg={
     UNKNOWN:'结果未知，请核对连接与待确认操作。',
     QUEUED:'正在采样与校验，请保持水平静止。',

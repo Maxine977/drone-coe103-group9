@@ -230,6 +230,15 @@ uint8_t Telemetry_Pack (uint8_t group, const Telemetry_t *s, uint8_t b[18], uint
         for (unsigned i = 0; i < 8; ++i) age (b + i * 2, s->phase_cycles[i] / 72U);
         age (b + 16, s->interval_max_cycles / 72U);
         break;
+    case ZeroHealthGroup:
+        s16 (b, s->roll_trim, 100);
+        s16 (b + 2, s->pitch_trim, 100);
+        for (unsigned i = 0; i < 4; ++i) put16 (b + 4 + i * 2, uint16_t (s->offsets[i]));
+        put16 (b + 12, s->zero_count);
+        b[14] = s->zero_mode;
+        b[15] = s->zero_reason;
+        put16 (b + 16, uint16_t (s->zero_detail));
+        break;
     case FlowHealthGroup:
         put32 (b, s->navigation.missing);
         put32 (b + 4, s->navigation.window);

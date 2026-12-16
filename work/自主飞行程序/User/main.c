@@ -198,10 +198,13 @@ static uint8_t zero_begin(uint8_t token, uint16_t seq) {
         SaveResultPending || MaintenanceBusy || Store_Busy) return 6;
     ZeroToken = token;
     ZeroMode = ZeroDenied;
-    if (RunState != STATE_STOP || !neutral() || !Sensors.imu_ready ||
-        !(BatteryVoltage > FC_Parameter(14)) || FC_Parameter(19) || FC_Parameter(20)) return 7;
-
     memset(&ZeroWin, 0, sizeof(ZeroWin));
+    if (RunState != STATE_STOP) ZeroWin.reason = ZeroRunning;
+    else if (!neutral()) ZeroWin.reason = ZeroStick;
+    else if (!Sensors.imu_ready) ZeroWin.reason = ZeroNotReady;
+    else if (!(BatteryVoltage > FC_Parameter(14))) ZeroWin.reason = ZeroBattery;
+    else if (FC_Parameter(19) || FC_Parameter(20)) ZeroWin.reason = ZeroMatrix;
+    if (ZeroWin.reason) return 7;
     SaveNeedsResult = !token;
     SaveSequence = seq;
     ZeroMode = ZeroSample;
@@ -372,7 +375,7 @@ static IRQ_STAGE void rest_gyro(float v[6], uint32_t now) {
             sum[0]=sum[1]=0;
         }
 
-        uint8_t step=zero_push(&win,raw,now);
+        uint8_t step=zero_push(&win,raw,now,FC_Parameter(19) ? 0 : AZOffset);
         sum[0]+=v[3];
         sum[1]+=v[4];
 
@@ -462,6 +465,13 @@ static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
 static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t payload[18],uint8_t *length,uint32_t *sample_ms) {
     static Telemetry_t t;
     t.core=FC_State;t.now=FlightMillis;t.imu_ms=Sensors.imu_ms;t.attitude_ms=AngleMs;
+    if(group==59) {
+        t.roll_trim=RollTrim;t.pitch_trim=PitchTrim;
+        t.offsets[0]=AXOffset;t.offsets[1]=AYOffset;t.offsets[2]=AZOffset;t.offsets[3]=GZOffset;
+        t.zero_count=ZeroWin.count;t.zero_mode=ZeroMode;
+        t.zero_reason=ZeroWin.reason;t.zero_detail=ZeroWin.detail;
+        return Telemetry_Pack(group,&t,payload,length,sample_ms);
+    }
     if(group==52 || group==35 || group==36)return Telemetry_Pack(group,&t,payload,length,sample_ms);
     if(group==51 || group==58)FC_NavigationDiagnostics(t.now,&t.navigation);
     t.mag_ms=Sensors.mag_ms;t.baro_ms=Sensors.baro_ms;t.flow_ms=Sensors.flow_ms;t.rate_ms=RateMs;t.velocity_ms=VelocityMs;
@@ -805,11 +815,12 @@ void TIM1_UP_IRQHandler(void) {
         uint8_t fresh_imu=SensorHub_Imu(now);
         if(ZeroMode==ZeroSample) {
             int16_t raw[6]={Sensors.ax,Sensors.ay,Sensors.az,Sensors.gx,Sensors.gy,Sensors.gz};
-            uint8_t step=fresh_imu ? zero_push(&ZeroWin,raw,now) : ZeroMotion;
+            uint8_t step=fresh_imu ? zero_push(&ZeroWin,raw,now,AZOffset) :
+                                     zero_reject(&ZeroWin,ZeroMissing,0);
             if(step==ZeroMotion) zero_end(step);
             else if(step==ZeroWrite) {
                 if(BatteryVoltage>FC_Parameter(14)) {ZeroMode=ZeroWrite;SavePending=1;}
-                else zero_end(ZeroDenied);
+                else { ZeroWin.reason=ZeroBattery;zero_end(ZeroDenied); }
             }
         }
         if(fresh_imu) {

@@ -49,7 +49,8 @@ enum Type {
     ScopeYaw = 55,
     ScopeAccel = 56,
     ScopeGyro = 57,
-    FlowHealthGroup = 58
+    FlowHealthGroup = 58,
+    ZeroHealthGroup = 59
 };
 
 enum ResultCode {

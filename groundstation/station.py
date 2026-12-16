@@ -405,6 +405,8 @@ class Station:
                     else:
                         schedule=[g for g in SCHEDULES.get(self.poll_schedule,SCHEDULES['overview'])
                                   if g!=51 or self.client.parameter_count==87]
+                        if self.client.capabilities & 0x100:
+                            schedule.append(59)
                         group=schedule[self.poll_index%len(schedule)]; self.poll_index+=1
                         self._receive(self.client.poll(group))
                     failure_count=0

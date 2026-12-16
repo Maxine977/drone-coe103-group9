@@ -31,8 +31,10 @@ int main(){
     t.navigation.window_end_age_ms=125;t.navigation.accepted_flow=300;t.navigation.rejected_queue=4;t.navigation.accepted_external=60;
     t.navigation.missing=70001;t.navigation.window=3;t.navigation.optical=9;
     t.navigation.innovation=70002;t.navigation.prepared=65535;
-    for(unsigned group=32;group<=58;++group){
-        if(group>51 && group!=58)continue;
+    t.roll_trim=-1.5f;t.pitch_trim=.5f;t.offsets[0]=-105;t.offsets[1]=-28;
+    t.offsets[2]=-186;t.offsets[3]=8;t.zero_count=23;t.zero_mode=4;t.zero_reason=3;t.zero_detail=1841;
+    for(unsigned group=32;group<=59;++group){
+        if(group>51 && group<58)continue;
         Frame f;f.kind=Telemetry;f.type=uint8_t(group);f.sequence=9;f.session=42;
         if(!Telemetry_Pack(uint8_t(group),&t,f.payload,&f.length,&f.time_ms))return 1;
         uint8_t bytes[32];if(!encode(f,bytes))return 2;

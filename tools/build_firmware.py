@@ -80,9 +80,15 @@ def main() -> int:
     headers = {str(p.relative_to(stage)):hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.rglob('*') if p.suffix in ('.h','.hpp')}
     definitions = [] if args.remote else ['-DG9_BENCH_CAPTURE=1'] if args.bench_capture else ['-DG9_SYNCHRONOUS_DELAYED=0']
     log_path = out / 'build.log'
+    # AC6 LTO can fail to reopen temporary objects under a non-ASCII user profile.
+    env = os.environ.copy()
+    if os.name == 'nt' and args.lto:
+        temp = out / 'Temp'
+        temp.mkdir(exist_ok=True)
+        env.update(TEMP=str(temp), TMP=str(temp))
     with log_path.open('w', encoding='utf-8') as log:
         def execute(command):
-            return subprocess.run(command, cwd=out, text=True, encoding='utf-8', errors='replace',
+            return subprocess.run(command, cwd=out, env=env, text=True, encoding='utf-8', errors='replace',
                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
         def record(command, r):

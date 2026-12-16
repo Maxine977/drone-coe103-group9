@@ -122,6 +122,33 @@ static float vel_diff_ratio(float hz) {
     return sqrtf(cur/ref);
 }
 
+static void test_zero_reference(void) {
+    ZeroWindow w;
+    int16_t raw[6]={-61,-73,1841,0,14,7};
+    uint16_t words[11]={0};
+    memset(&w,0,sizeof(w));
+    CHECK(zero_push(&w,raw,2,0)==ZeroMotion && w.reason==3 && w.detail==1841);
+    CHECK(zero_push(&w,raw,4,-158)==ZeroMotion);
+    CHECK(zero_push(&w,raw,6,-257)==ZeroMotion);
+    raw[2]=1791;
+    CHECK(zero_push(&w,raw,8,-256)==ZeroMotion);
+    raw[2]=1841;
+    for(unsigned pass=0;pass<2;++pass) {
+        memset(&w,0,sizeof(w));
+        int16_t prior=pass ? (int16_t)words[3] : -186;
+        for(unsigned i=0;i<ZeroCount;++i)
+            CHECK(zero_push(&w,raw,2*i,prior)==(i+1==ZeroCount ? ZeroWrite : ZeroSample));
+        CHECK(!w.reason);
+        zero_store(&w,words);
+        CHECK((int16_t)words[3]==-207 && (int16_t)words[6]==7);
+    }
+    memset(&w,0,sizeof(w));
+    raw[0]=161;
+    CHECK(zero_push(&w,raw,2,-207)==ZeroMotion && w.reason==1);
+    raw[0]=0;raw[5]=81;
+    CHECK(zero_push(&w,raw,4,-207)==ZeroMotion && w.reason==6);
+}
+
 static void test_floor_bias(void) {
     uint32_t prev=Sensors.range_ms;
     float range=Sensors.range_m;
@@ -228,6 +255,7 @@ int main(int argc,char **argv){
     stubPress=101324.75f;advance(32,0);CHECK(fabsf(BaroRelM-.0208f)<.0001f);
     stubPress=101326.0f;advance(32,0);CHECK(fabsf(BaroRelM+.0833f)<.0001f);
     stubPress=101325.0f;advance(32,0);CHECK(BaroRelM==0);
+    test_zero_reference();
     test_floor_bias();
     test_imu_bands();
     /* Unobserved acceleration must not integrate forever on a stopped board. */
@@ -477,14 +505,17 @@ int main(int argc,char **argv){
     Sensors.ax=100;
     advance(8,0);
     CHECK(ZeroMode==ZeroMotion && saves==old_saves+1);
+    CHECK(ZeroWin.reason==ZeroSpread && ZeroWin.detail==132);
     CHECK(zero_begin(5,0)==9);
     imuMissing=1;advance(8,0);imuMissing=0;
+    CHECK(ZeroWin.reason==ZeroMissing);
     CHECK(ZeroMode==ZeroMotion && saves==old_saves+1);
     CHECK(zero_begin(6,0)==9);
     remote(0,2,0);advance(8,0);
     CHECK(ZeroMode==ZeroCancel && saves==old_saves+1);
     CHECK(FC_SetParameter(19,1) && FC_ApplyParameters());
     CHECK(zero_begin(7,0)==7 && ZeroMode==ZeroDenied);
+    CHECK(ZeroWin.reason==ZeroMatrix);
     CHECK(FC_SetParameter(19,0) && FC_ApplyParameters());
     flash_fail=1;
     memset(NRF24L01_RxPacket,0,32);

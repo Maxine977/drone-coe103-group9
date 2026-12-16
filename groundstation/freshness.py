@@ -5,7 +5,7 @@ is allowed; these estimates are not one-way RF latency measurements. Sensor
 health ages are evaluated AT that diagnostic snapshot, not extrapolated between
 slow polls as if the onboard sensor had stopped sampling.
 """
-CURRENT_GROUPS = {'status', 'timing', 'barometer', 'link', 'origin', 'resources', 'phases', 'sensor_health', 'navigation_health', 'flow_health'}
+CURRENT_GROUPS = {'status', 'timing', 'barometer', 'link', 'origin', 'resources', 'phases', 'sensor_health', 'navigation_health', 'flow_health', 'zero_health'}
 SENSORS = {'raw_imu': (0, 'imu', 20), 'calibrated_imu': (0, 'imu', 20),
            'flow': (2, 'flow', 120), 'barometer': (3, 'baro', 500), 'magnetic': (4, 'mag', 120)}
 DISPLAY_LIMIT_MS = 2500

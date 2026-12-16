@@ -7,25 +7,43 @@
 #include <string.h>
 
 enum { ZeroCount = 1024 };
+/* Diagnostic codes on telemetry group 59. Axis order is AX, AY, AZ, GX, GY, GZ. */
+enum { ZeroRange = 1, ZeroSpread = 7, ZeroGap = 13, ZeroMissing, ZeroRunning,
+       ZeroStick, ZeroNotReady, ZeroBattery, ZeroMatrix };
 typedef struct {
     int32_t sum[6];
     int16_t lo[6], hi[6];
     uint16_t count;
     uint32_t last;
+    uint8_t reason;
+    int16_t detail;
 } ZeroWindow;
+
+static uint8_t zero_reject (ZeroWindow *w, uint8_t reason, int16_t detail) {
+    w->reason = reason;
+    w->detail = detail;
+    return ZeroMotion;
+}
 
 /* Chip axes before any stored correction. Check the entire window, not
  * just the mean, so opposite movements cannot cancel one another. */
-static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now) {
-    if (w->count && now - w->last != 2) return ZeroMotion;
+static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int16_t prior_z) {
+    if (w->count && now - w->last != 2) return zero_reject(w, ZeroGap, 0);
     w->last = now;
 
     for (unsigned i = 0; i < 6; ++i) {
         int v = raw[i] - (i == 2 ? 2048 : 0);
-        if (abs(v) > (i < 3 ? 160 : 80)) return ZeroMotion;
+        /* Some boards already have a factory Z offset near -190. Only extend
+         * the Z check when the stored correction independently agrees.
+         * Keep sums in raw coordinates so a second calibration is idempotent. */
+        if (abs(v) > (i < 3 ? 160 : 80) &&
+            !(i == 2 && abs(v) <= 256 && abs((int)prior_z) <= 256 && abs(v - prior_z) <= 48))
+            return zero_reject(w, (uint8_t)(ZeroRange + i), raw[i]);
         if (!w->count || v < w->lo[i]) w->lo[i] = (int16_t)v;
         if (!w->count || v > w->hi[i]) w->hi[i] = (int16_t)v;
-        if (w->hi[i] - w->lo[i] > (i < 3 ? 96 : 32)) return ZeroMotion;
+        int span = w->hi[i] - w->lo[i];
+        if (span > (i < 3 ? 96 : 32))
+            return zero_reject(w, (uint8_t)(ZeroSpread + i), (int16_t)span);
         w->sum[i] += v;
     }
     return ++w->count == ZeroCount ? ZeroWrite : ZeroSample;

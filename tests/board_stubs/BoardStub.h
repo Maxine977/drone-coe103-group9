@@ -39,6 +39,7 @@ void QMC6309_Init(void);
 void SPA06_Init(void);
 void VL53L1X_Init(void);
 void PAA3905_Init(void);
+static inline uint8_t PAA3905_InitFault(void) { return 0; }
 void NRF24L01_Init(void);
 uint8_t NRF24L01_SendPoll(uint32_t);
 uint8_t NRF24L01_IsBusy(void);

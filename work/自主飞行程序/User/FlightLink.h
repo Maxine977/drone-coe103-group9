@@ -17,8 +17,8 @@ uint8_t FL_ProcessOn (const uint8_t request[32], uint8_t response[32], uint32_t 
  * its IRQ guard and computes CRC after leaving the guard. */
 uint8_t FL_ScopeGroup (void);
 void FL_ScopeSample (uint32_t now, const float values[3]);
-void FL_StreamTick (uint32_t now);
-uint8_t FL_StreamTake (void);
+uint8_t FL_StreamTick (uint32_t now);
+uint8_t FL_StreamTake (uint8_t radio_busy);
 void FL_StreamEncode (uint8_t packet[32]);
 void FL_Complete (uint16_t sequence, uint8_t result, uint32_t now);
 uint16_t FL_Session (void);

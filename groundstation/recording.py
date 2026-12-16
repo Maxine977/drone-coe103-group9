@@ -10,7 +10,7 @@ import re
 import tempfile
 import threading
 import time
-from .protocol import StreamDecoder, TELEMETRY, STREAM
+from .protocol import USB_V2, StreamDecoder, TELEMETRY, STREAM
 from .telemetry import unpack
 
 class Recorder:
@@ -214,7 +214,7 @@ def _rows(path):
                         row['raw']=bytes.fromhex(row['hex'])
                         if len(row['raw'])>65536: raise ValueError('Oversized raw chunk')
                     count+=1
-                    yield when,simulation,row
+                    yield when,simulation,row,header.get('profile')
                 except (ValueError,KeyError,TypeError,RecursionError) as e:
                     raise ValueError(f'{part.name} invalid recording row {number}: {e}') from e
     if not legacy and not ended:
@@ -222,13 +222,15 @@ def _rows(path):
 
 def timeline(path: Path):
     """Decode one connection, keeping partial frames across file boundaries."""
-    decoder=StreamDecoder(radio=None); mission=None
-    for when,simulation,row in _rows(path):
+    decoder=None; mission=None
+    for when,simulation,row,profile in _rows(path):
+        if decoder is None:
+            decoder=StreamDecoder(radio=USB_V2 if profile==USB_V2 else None)
         if 'event' in row:
             event=row['event']
             if event=='mission': mission=row['result']
             if event=='transport_reset':
-                decoder=StreamDecoder(radio=None)
+                decoder=None
                 mission=None
             yield dict(received_s=when,simulation=simulation,event=event,result=row['result'])
         elif row['direction']=='rx':

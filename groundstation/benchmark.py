@@ -1,4 +1,4 @@
-"""Read-only raw32 telemetry load experiment; never sends ARM/START/STOP or claims a session."""
+"""Read-only telemetry load experiment; never sends ARM/START/STOP or claims a session."""
 from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 import time
 from .client import Client, Rejected
+from .protocol import USB_V2
 from .recording import QueuedRecorder
 from .telemetry import GROUPS, MODES, RATES
 from .transport import NativeTransport, SerialTransport, PROFILES
@@ -16,7 +17,7 @@ class CountedTransport:
     def __init__(self, inner):
         self.inner=inner; self.radio=getattr(inner,"radio",False); self.tx_bytes=0; self.rx_bytes=0
     def write(self, data):
-        self.inner.write(data); self.tx_bytes+=len(data)
+        self.inner.write(data); self.tx_bytes += 31 if self.radio == USB_V2 else len(data)
     def read(self, timeout):
         data=self.inner.read(timeout); self.rx_bytes+=len(data); return data
     def close(self): self.inner.close()
@@ -60,7 +61,7 @@ def run_stage(client, rate, duration, groups, *, clock=time.monotonic, sleep=tim
     return dict(rate_hz=rate,requested_seconds=duration,elapsed_seconds=elapsed,requests=len(rows),
                 successful=len(successful),failed=len(rows)-len(successful),skipped_slots=skipped,
                 successful_replies_per_second=len(successful)/elapsed if elapsed else 0,
-                valid_frame_bytes_per_second=32*len(successful)/elapsed if elapsed else 0,
+                valid_frame_bytes_per_second=(31 if getattr(client.transport, "radio", False)==USB_V2 else 32)*len(successful)/elapsed if elapsed else 0,
                 counts=counts,completion_ms=distribution([r['completion_ms'] for r in rows]),
                 successful_completion_ms=distribution([r['completion_ms'] for r in successful]),
                 successful_reply_gap_ms=distribution(gaps),latest=latest,requests_detail=rows)

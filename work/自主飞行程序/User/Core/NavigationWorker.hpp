@@ -9,7 +9,7 @@ class NavigationWorker {
 public:
     enum { QueueCapacity = 2, MaximumAgeMs = 16 };
 
-    enum InputFlag { Range = 1, Barometer = 2, Flow = 4, External = 8 };
+    enum InputFlag { Range = 1, Barometer = 2, Flow = 4, External = 8, Stopped = 16, StableRange = 32 };
 
     enum Fault { NoFault = 0, QueueOverflow = 1, Deadline = 2 };
 
@@ -68,7 +68,7 @@ public:
     bool req_reset (const Config& config);
     bool submit (const Frame& frame, uint32_t now);
     bool begin (uint32_t now);
-    bool finish (uint32_t now); // only after Ready; true is the publication commit
+    bool finish (uint32_t now, uint32_t *rejects = 0); // only after Ready; true is the publication commit
     bool check_age (uint32_t now);
     void read_pub (uint32_t now, Publication& out) const;
     void status (Status& out) const;

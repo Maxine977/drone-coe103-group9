@@ -13,7 +13,8 @@ void MyI2C_W_SCL(uint8_t high) {
         while(!(GPIOA->IDR&(1UL<<11)) && limit) --limit;
         if(!limit) BusFault=1;
     }
-    Perf_DelayCycles(100);
+    /* Fast mode at 72 MHz. 180 cycles per bit, including at least 1.3 us low. */
+    Perf_DelayCycles(high ? 84U : 96U);
 }
 void MyI2C_W_SDA(uint8_t high) { GPIOA->BSRR=high?(1UL<<12):(1UL<<(12+16)); }
 uint8_t MyI2C_R_SDA(void) { return (GPIOA->IDR&(1UL<<12))?1:0; }

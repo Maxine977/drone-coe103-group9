@@ -1,4 +1,5 @@
 #include "FlowGeometry.hpp"
+#include "Flow.hpp"
 
 namespace g9 {
 typedef char FlowGeometryLayoutCheck[sizeof (FlowGeometry) == 644 ? 1 : -1];
@@ -18,14 +19,15 @@ bool FlowGeometry::push (uint32_t time, float height, float yaw, float tilt, uin
     if (count && int32_t (time - samples[last].time) <= 0) return false;
     uint32_t age = time - range_ms;
     bool good = finite (height) && height >= .08f && height <= 2.5f && finite (yaw) &&
-                finite (tilt) && tilt >= .85f && tilt <= 1.001f && seen && age <= 100;
+                finite (tilt) && tilt >= FlowTiltMin && tilt <= 1.001f && seen && age <= 100;
     Sample& sample = samples[head];
     sample.time = time;
     sample.valid = good ? 1U : 0U;
     sample.age = uint8_t (age <= 100 ? age : 255U);
     if (good) {
-        sample.x = cosf (yaw) / height;
-        sample.y = sinf (yaw) / height;
+        sin_cos (yaw, sample.y, sample.x);
+        sample.x /= height;
+        sample.y /= height;
     } else
         sample.x = sample.y = 0;
     if (++head == Capacity) head = 0;

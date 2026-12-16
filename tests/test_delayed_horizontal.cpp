@@ -70,7 +70,7 @@ int main(){
         g.reset();CHECK(g.push(0,.5f,0,1,0,true));
         float height=bad==0?.07f:bad==1?2.6f:.5f;
         CHECK(!g.push(8,height,bad==2?std::numeric_limits<float>::quiet_NaN():0,
-            bad==3?.84f:1,bad==4?uint32_t(8-101):8,bad!=5));
+            bad==3?.76f:1,bad==4?uint32_t(8-101):8,bad!=5));
         CHECK(g.push(16,.5f,0,1,16,true));CHECK(!g.mean(16,8,0,m));
         CHECK(g.push(24,.5f,0,1,24,true));CHECK(g.mean(24,8,0,m));
     }
@@ -116,7 +116,7 @@ int main(){
     CHECK(!h.observe(sample(),328,32)); // future read time cannot borrow an old window
     CHECK(h.observe(sample(),320,32));
     h.reset(0);CHECK(h.configure(c,72,10));
-    for(unsigned t=8;t<=320;t+=8)CHECK(h.predict(t,0,0,.5f,0,t==320?.8f:1,t,true));
+    for(unsigned t=8;t<=320;t+=8)CHECK(h.predict(t,0,0,.5f,0,t==320?.76f:1,t,true));
     CHECK(h.observe(sample(),320,32)); // invalid CURRENT tilt cannot invalidate covered historical geometry
     h.reset(0);CHECK(h.configure(c,0,10));
     for(unsigned t=8;t<=64;t+=8)CHECK(h.predict(t,0,0,.5f,0,1,t-100,true));
@@ -124,8 +124,16 @@ int main(){
     h.reset(0);CHECK(h.configure(c,0,100));
     for(unsigned t=8;t<=64;t+=8)CHECK(h.predict(t,0,0,.5f+float(t)*.004f,0,1,t,true));
     CHECK(!h.observe(sample(),64,48));CHECK(h.rej_geom==1); // conditional model error bound > .05m/s
-    fill(h);CHECK(h.predict(328,0,0,.5f,0,.8f,328,true)); // bad geometry is a barrier, not inertial failure
+    fill(h);CHECK(h.predict(328,0,0,.5f,0,.76f,328,true)); // bad geometry is a barrier, not inertial failure
     CHECK(h.valid()&&!h.observe(sample(),328,8));CHECK(h.rej_geom==1);
+    // A stopped, carried board keeps its accumulated position uncertainty.
+    h.reset(0);CHECK(h.configure(c,0,10));
+    for(unsigned t=8;t<=800;t+=8) CHECK(h.predict(t,.1f,0,.5f,0,.8f,t,true));
+    float var=h.fwd_axis().current.P[0][0];
+    CHECK(var>.02f&&h.predict(808,0,0,.5f,0,.8f,808,true,true));
+    CHECK(h.fwd_axis().current.P[0][0]>=var&&h.fwd_axis().current.velocity==0);
+    CHECK(h.observe(sample(),808,8));
+    CHECK(h.fwd_axis().current.P[0][0]>=var);
     h.reset(100);CHECK(!h.valid()&&h.accepted==0&&h.rej_geom==0);
     std::printf("PASS %u geometry/pipeline checks; geometry=%lu horizontal=%lu bytes\n",checks,
         (unsigned long)sizeof(FlowGeometry),(unsigned long)sizeof(DelayedHorizontal));return 0;

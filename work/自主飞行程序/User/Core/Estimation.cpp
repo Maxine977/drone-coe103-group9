@@ -38,21 +38,27 @@ void Attitude::reset (const Vec3& down, float yaw) {
 }
 
 bool Attitude::update (const Vec3& down, const Vec3& gyro, float dt) {
-    if (!gyro.valid () || gyro.norm () > 40 || !finite (dt) || dt <= 0 || dt > .02f) {
+    float rate2 = gyro.dot (gyro);
+    if (!gyro.valid () || rate2 > 1600 || !finite (dt) || dt <= 0 || dt > .02f) {
         ++rej_gyro;
         return false;
     }
-    Vec3 error;
+    Vec3 error, expect = q.down_body ();
     acc_wgt = 0;
     float n = down.norm ();
     if (down.valid () && n > .1f && n < 2) {
-        Vec3 unit = down * (1 / n), expect = q.down_body ();
+        Vec3 unit = down * (1 / n);
         error = unit.cross (expect);
         acc_wgt = clamp (1 - fabsf (n - 1) / .2f, 0, 1) * clamp (1 - error.norm () / .5f, 0, 1);
     }
     if (acc_wgt <= 0) ++rej_acc;
     error = error * acc_wgt;
-    corr = limit (corr + error * (.1f * dt), .15f);
+
+    // Gravity cannot observe spin about the vertical. Forget stale tilt errors
+    // even when the accelerometer is rejected (time constant: two seconds).
+    corr = (corr - expect * corr.dot (expect)) * (1 - .5f * dt);
+    if (rate2 < 1 && acc_wgt > .5f) corr = corr + error * (.1f * dt);
+    if (corr.dot (corr) > .0225f) corr = limit (corr, .15f);
     q.integrate (gyro + error * .2f + corr, dt);
     return true;
 }
@@ -97,6 +103,13 @@ void AxisFilter::reset (float p, float v) {
     P[0][0] = .01f;
     P[1][1] = .04f;
     P[2][2] = .09f;
+}
+
+void AxisFilter::hold (float dt) {
+    // Stopping dead reckoning does not measure position. Retain its variance.
+    float var = P[0][0];
+    if (velocity || bias || P[0][1] || P[0][2]) reset (position);
+    P[0][0] = var + .01f * dt;
 }
 
 bool AxisFilter::predict (float a, float dt) {
@@ -158,14 +171,14 @@ void Navigation::reset () {
     x.reset ();
     y.reset ();
     height.reset ();
-    has_flow = hasTof = has_baro = has_ext = baro_adj = false;
+    has_flow = hasTof = has_baro = has_ext = baro_adj = lifted = false;
     flow_ms = tof_ms = baro_ms = ext_ms = 0;
     baro_bias = 0;
     rej_flow = rej_range = rej_ext = 0;
 }
 
 bool Navigation::predict (const Quaternion& q, const Vec3& down, float dt) {
-    if (!down.valid () || down.norm () > 4) return false;
+    if (!down.valid () || down.dot (down) > 16) return false;
     Vec3 w = q.rotate (down);
     // Code accelerometer is -specific_force/g, NOT SI specific force.
     return x.predict (-gravity * w.x, dt) && y.predict (-gravity * w.y, dt) &&
@@ -173,12 +186,15 @@ bool Navigation::predict (const Quaternion& q, const Vec3& down, float dt) {
 }
 
 bool Navigation::flow (const Vec3& b, float yaw, float variance, uint32_t now) {
-    if (!b.valid () || !finite (yaw) || b.norm () > 3 || !finite (variance) || variance <= 0 ||
+    return flow_world (to_world (b, yaw), variance, now);
+}
+
+bool Navigation::flow_world (const Vec3& w, float variance, uint32_t now) {
+    if (!w.valid () || w.dot (w) > 9 || !finite (variance) || variance <= 0 ||
         (has_flow && now == flow_ms)) {
         ++rej_flow;
         return false;
     }
-    Vec3 w = to_world (b, yaw);
     AxisFilter nx = x, ny = y;
     if (!nx.observe (w.x, variance, 1) || !ny.observe (w.y, variance, 1)) {
         ++rej_flow;
@@ -191,18 +207,24 @@ bool Navigation::flow (const Vec3& b, float yaw, float variance, uint32_t now) {
     return true;
 }
 
-bool Navigation::range (float slant, float tilt, uint32_t now, float variance) {
+bool Navigation::range (float slant, float tilt, uint32_t now, float variance, bool reacquire) {
     if (!finite (slant) || slant < .04f || slant > 4 || !finite (tilt) || tilt < .7f ||
         tilt > 1.001f || !finite (variance) || variance <= 0 || (hasTof && now == tof_ms)) {
         ++rej_range;
         return false;
     }
     float h = slant * tilt;
-    if (!hasTof && !has_baro) height.reset (h);
+    if ((!hasTof && !has_baro) ||
+        (reacquire && (!hasTof || !fresh (now, tof_ms, 300)) &&
+         (!has_ext || !fresh (now, ext_ms, 200)))) {
+        height.reset (h);
+        baro_adj = false;
+    }
     if (!height.observe (h, variance, 0)) {
         ++rej_range;
         return false;
     }
+    lifted = h >= .15f;
     hasTof = true;
     tof_ms = now;
     return true;
@@ -217,8 +239,10 @@ bool Navigation::barometer (float h, uint32_t now, float variance) {
         baro_adj = true;
     }
     // TOF anchors slow barometric offset only while a recent range is available.
-    if (hasTof && fresh (now, tof_ms, 80))
+    if (hasTof && fresh (now, tof_ms, 120)) {
         baro_bias += .01f * clamp (h - height.position - baro_bias, -.5f, .5f);
+        variance *= 4;
+    }
     if (!height.observe (h - baro_bias, variance, 0)) return false;
     has_baro = true;
     baro_ms = now;

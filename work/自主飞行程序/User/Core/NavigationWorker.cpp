@@ -69,7 +69,7 @@ bool NavigationWorker::check_age (uint32_t now) {
 
 bool NavigationWorker::submit (const Frame& frame, uint32_t now) {
     if (fault != NoFault) return false;
-    if ((frame.flags & ~15U) || !fresh (now, frame.time, MaximumAgeMs) ||
+    if ((frame.flags & ~63U) || !fresh (now, frame.time, MaximumAgeMs) ||
         (has_push && int32_t (frame.time - last_push) <= 0) ||
         ((frame.flags & Range) && !fresh (frame.time, frame.range_ms, 120)) ||
         ((frame.flags & Barometer) && !fresh (frame.time, frame.baro_ms, 200))) {
@@ -109,7 +109,7 @@ bool NavigationWorker::begin (uint32_t now) {
     return true;
 }
 
-bool NavigationWorker::finish (uint32_t now) {
+bool NavigationWorker::finish (uint32_t now, uint32_t *rejects) {
     if (!busy || stage != Ready) return false;
     busy = false;
     stage = Idle;
@@ -122,6 +122,12 @@ bool NavigationWorker::finish (uint32_t now) {
         fail (Deadline);
         ++stats.cancelled;
         return false;
+    }
+    // Copy counters only on a successful commit, never from the ISR.
+    if (rejects) {
+        rejects[0] = delayed.rej_geom;
+        rejects[1] = delayed.rej_opt;
+        rejects[2] = delayed.rej_innov;
     }
     published = result;
     ++stats.published;
@@ -172,8 +178,9 @@ void NavigationWorker::predict () {
         delayed.invalidate ();
         return;
     }
-    if (!delayed.predict (work.time, -gravity * world.x, -gravity * world.y, height.position,
-                          work.yaw, work.tilt, nav.tof_ms, nav.hasTof))
+    if (!delayed.predict (work.time, -gravity * world.x, -gravity * world.y, nav.flow_alt (height.position),
+                          work.yaw, work.tilt, nav.tof_ms, nav.hasTof,
+                          (work.flags & Stopped) && nav.unaided (work.time)))
         return;
     nav.height = height;
     sync_xy ();
@@ -253,7 +260,8 @@ NavigationWorker::Phase NavigationWorker::step () {
         break;
     case Vertical:
         if (work.flags & Range)
-            result.range_res = nav.range (work.slant, work.range_tilt, work.range_ms) ? 1 : 0;
+            result.range_res = nav.range (work.slant, work.range_tilt, work.range_ms, RangeVar,
+                                          (work.flags & StableRange) && (work.flags & Stopped)) ? 1 : 0;
         if (work.flags & Barometer)
             result.baro_res = nav.barometer (work.barometer, work.baro_ms) ? 1 : 0;
         stage = Predict;

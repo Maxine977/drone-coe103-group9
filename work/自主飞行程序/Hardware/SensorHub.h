@@ -17,7 +17,9 @@ void SensorHub_Init(void);
 uint8_t SensorHub_Imu(uint32_t now);
 uint8_t SensorHub_Baro(uint32_t now);
 uint8_t SensorHub_Mag(uint32_t now);
-uint8_t SensorHub_Range(uint32_t now);
+/* Only the foreground owns the independent VL53 bus. The ISR commits results. */
+enum { RangeNone, RangeOk, RangeInvalid, RangeFault };
+uint8_t SensorHub_Range(uint32_t now, uint16_t *mm, uint8_t *status);
 uint8_t SensorHub_Flow(uint32_t now);
 uint8_t SensorBus_Read(uint8_t address,uint8_t reg,uint8_t *data,uint8_t length);
 uint8_t SensorBus_Write(uint8_t address,uint8_t reg,uint8_t value);

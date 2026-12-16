@@ -1,4 +1,5 @@
 #include "Protocol.hpp"
+#include "Bridge.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,12 @@ int main(int argc,char **argv) {
     f.sequence=0xfffe;f.time_ms=0x12345678;f.session=0xbeef;
     uint8_t bytes[32];CHECK(encode(f,bytes));
     if(argc==2&&strcmp(argv[1],"--golden")==0){for(unsigned i=0;i<32;++i)printf("%02x",bytes[i]);puts("");return 0;}
+    if(argc==2 && !strcmp(argv[1],"--usb")) {
+        bridge_pack(bytes);
+        for(unsigned i=0;i<32;++i)printf("%02x",bytes[i]);
+        puts("");
+        return 0;
+    }
     CHECK(crc16((const uint8_t *)"123456789",9)==0x29b1);
     Frame out;CHECK(decode(bytes,out));CHECK(out.sequence==f.sequence&&out.time_ms==f.time_ms&&out.payload[2]==0xcd);
     for(unsigned i=0;i<256;++i) {

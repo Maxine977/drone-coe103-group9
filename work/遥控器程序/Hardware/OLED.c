@@ -79,7 +79,11 @@
   * 随后调用OLED_Update函数或OLED_UpdateArea函数
   * 才会将显存数组的数据发送到OLED硬件，进行显示
   */
+#include "Delay.h"
+
 uint8_t OLED_DisplayBuf[8][128];
+static uint8_t oled_addr = 0x78;
+static uint8_t oled_ack;
 
 /*********************全局变量*/
 
@@ -98,9 +102,7 @@ void OLED_W_SCL(uint8_t BitValue)
 {
 	/*根据BitValue的值，将SCL置高电平或者低电平*/
 	GPIO_WriteBit(GPIOB, GPIO_Pin_8, (BitAction)BitValue);
-	
-	/*如果单片机速度过快，可在此添加适量延时，以避免超出I2C通信的最大速度*/
-	//...
+	Delay_us(2);
 }
 
 /**
@@ -115,9 +117,7 @@ void OLED_W_SDA(uint8_t BitValue)
 {
 	/*根据BitValue的值，将SDA置高电平或者低电平*/
 	GPIO_WriteBit(GPIOB, GPIO_Pin_9, (BitAction)BitValue);
-	
-	/*如果单片机速度过快，可在此添加适量延时，以避免超出I2C通信的最大速度*/
-	//...
+	Delay_us(1);
 }
 
 /**
@@ -129,14 +129,9 @@ void OLED_W_SDA(uint8_t BitValue)
   */
 void OLED_GPIO_Init(void)
 {
-	uint32_t i, j;
-	
-	/*在初始化前，加入适量延时，待OLED供电稳定*/
-	for (i = 0; i < 1000; i ++)
-	{
-		for (j = 0; j < 1000; j ++);
-	}
-	
+    /* Wait through the panel's power ramp even with LTO enabled. */
+    Delay_ms(120);
+
 	/*将SCL和SDA引脚初始化为开漏模式*/
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
 	
@@ -202,7 +197,9 @@ void OLED_I2C_SendByte(uint8_t Byte)
 		OLED_W_SCL(0);	//拉低SCL，主机开始发送下一位数据
 	}
 	
-	OLED_W_SCL(1);		//额外的一个时钟，不处理应答信号
+	OLED_W_SDA(1);      // Release SDA for the ninth clock.
+    OLED_W_SCL(1);
+    oled_ack = !GPIO_ReadInputDataBit(GPIOB, GPIO_Pin_9);
 	OLED_W_SCL(0);
 }
 
@@ -214,7 +211,7 @@ void OLED_I2C_SendByte(uint8_t Byte)
 void OLED_WriteCommand(uint8_t Command)
 {
 	OLED_I2C_Start();				//I2C起始
-	OLED_I2C_SendByte(0x78);		//发送OLED的I2C从机地址
+	OLED_I2C_SendByte(oled_addr);		//发送OLED的I2C从机地址
 	OLED_I2C_SendByte(0x00);		//控制字节，给0x00，表示即将写命令
 	OLED_I2C_SendByte(Command);		//写入指定的命令
 	OLED_I2C_Stop();				//I2C终止
@@ -231,7 +228,7 @@ void OLED_WriteData(uint8_t *Data, uint8_t Count)
 	uint8_t i;
 	
 	OLED_I2C_Start();				//I2C起始
-	OLED_I2C_SendByte(0x78);		//发送OLED的I2C从机地址
+	OLED_I2C_SendByte(oled_addr);		//发送OLED的I2C从机地址
 	OLED_I2C_SendByte(0x40);		//控制字节，给0x40，表示即将写数据
 	/*循环Count次，进行连续的数据写入*/
 	for (i = 0; i < Count; i ++)
@@ -252,11 +249,30 @@ void OLED_WriteData(uint8_t *Data, uint8_t Count)
   * 返 回 值：无
   * 说    明：使用前，需要调用此初始化函数
   */
+static uint8_t oled_probe(uint8_t addr)
+{
+    OLED_I2C_Start();
+    OLED_I2C_SendByte(addr);
+    OLED_I2C_Stop();
+    return oled_ack;
+}
+
 void OLED_Init(void)
 {
 	OLED_GPIO_Init();			//先调用底层的端口初始化
 	
-	/*写入一系列的命令，对OLED进行初始化配置*/
+    /* Recover after MCU reset halfway through a transfer. */
+    for (unsigned i = 0; i < 9; ++i) {
+        OLED_W_SCL(0);
+        OLED_W_SCL(1);
+    }
+    OLED_I2C_Stop();
+    oled_addr = 0x78;
+    if (!oled_probe(0x78) && oled_probe(0x7a)) oled_addr = 0x7a;
+
+    /* Set page addressing explicitly on warm restart. */
+    OLED_WriteCommand(0x20);
+    OLED_WriteCommand(0x02);
 	OLED_WriteCommand(0xAE);	//设置显示开启/关闭，0xAE关闭，0xAF开启
 	
 	OLED_WriteCommand(0xD5);	//设置显示时钟分频比/振荡器频率

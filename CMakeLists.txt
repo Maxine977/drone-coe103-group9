@@ -23,7 +23,7 @@ endforeach()
 foreach(name IN ITEMS User/FlightMission.c User/FlightMission.h Tests/test_flight_mission.c)
     configure_file("${FLIGHT_SOURCE}/${name}" "${FLIGHT}/${name}" COPYONLY)
 endforeach()
-foreach(name IN ITEMS Pair.h Zero.h FlightCore.cpp FlightCore.h FlightApi.hpp PID.cpp PID.h FlightLink.cpp FlightLink.h Telemetry.cpp Telemetry.h)
+foreach(name IN ITEMS Bridge.h Pair.h Zero.h FlightCore.cpp FlightCore.h FlightApi.hpp PID.cpp PID.h FlightLink.cpp FlightLink.h Telemetry.cpp Telemetry.h)
     configure_file("${FLIGHT_SOURCE}/User/${name}" "${FLIGHT}/User/${name}" COPYONLY)
 endforeach()
 add_library(flight_core STATIC
@@ -70,6 +70,7 @@ add_executable(test_runtime tests/test_runtime.cpp)
 target_link_libraries(test_runtime PRIVATE flight_runtime)
 add_test(NAME runtime_adapter_and_flow COMMAND test_runtime)
 add_executable(test_protocol tests/test_protocol.cpp)
+target_include_directories(test_protocol PRIVATE "${FLIGHT}/User")
 target_link_libraries(test_protocol PRIVATE flight_core)
 add_test(NAME wire_protocol COMMAND test_protocol)
 add_executable(test_service tests/test_service.cpp)
@@ -126,7 +127,7 @@ target_link_libraries(fusion_native PRIVATE flight_core)
 set(DRIVERS "${CMAKE_CURRENT_BINARY_DIR}/driver_inputs")
 foreach(name IN ITEMS Hardware/Serial.c Hardware/NRF24L01.c Hardware/NRF24L01_Define.h
     Hardware/MyI2C.c Hardware/MyI2C.h Module/MyI2C2.c Module/MyI2C2.h Module/MySPI.c Module/MySPI.h
-    Hardware/SensorHub.c Hardware/SensorHub.h Module/vl53l1_platform.c Module/vl53l1_platform.h
+    Hardware/SensorHub.c Hardware/SensorHub.h Hardware/QMI8658_Reg.h Module/vl53l1_platform.c Module/vl53l1_platform.h
     Module/vl53l1_types.h Module/VL53L1X_api.h Module/PAA3905.h Module/PAA3905_Reg.h Hardware/SPA06.h)
     get_filename_component(base "${name}" NAME)
     configure_file("${FLIGHT_SOURCE}/${name}" "${DRIVERS}/${base}" COPYONLY)
@@ -234,6 +235,7 @@ if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "15.2" AND
    CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.3" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
     target_link_options(test_board PRIVATE -flto-partition=one)
+    target_link_options(test_bench_capture PRIVATE -flto-partition=one)
     target_link_options(g9_board PRIVATE -flto-partition=one)
     target_link_options(g9_sim PRIVATE -flto-partition=one)
 endif()

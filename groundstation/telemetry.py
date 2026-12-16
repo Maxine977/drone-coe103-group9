@@ -56,6 +56,8 @@ GROUPS = {
          (u('flow_interval_ms'),u('imu_misses'),u('flow_resyncs'))),
     49: ('phases', tuple(u(f'phase_{n}_max_us') for n in range(8)) + (u('isr_interval_max_us'),)),
     52: ('position_control', tuple(i(n,1000) for n in ('x_m','y_m','height_m','target_x_m','target_y_m','target_height_m','forward_mps','right_mps','climb_mps'))),
+    58: ('flow_health', (raw('missing_input','I'), raw('invalid_window','I'), raw('bad_flow','I'),
+                         raw('innovation_reject','I'), raw('gyro_prepared','H'))),
     51: ('navigation_health', (raw('delayed_enabled','B'),raw('horizontal_valid','B'),raw('flow_result','B'),raw('pending_flow','B'),
          u('window_end_age_ms'),raw('fused_flow','I'),raw('rejected_queue','I'),raw('accepted_external','I'))),
 }

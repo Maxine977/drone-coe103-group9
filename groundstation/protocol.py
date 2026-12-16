@@ -1,8 +1,4 @@
-"""Original 32-byte nRF payload, extended application frames (protocol v1).
-
-The USB adapter profile here is raw32: bytes are forwarded unchanged. A bridge
-with its own envelope needs an explicit transport adapter, never guessed framing.
-"""
+"""V1 application frames and serial encodings for direct UART and USB radios."""
 from __future__ import annotations
 from dataclasses import dataclass
 import struct
@@ -62,10 +58,26 @@ def radio_frame(data: bytes) -> bytes:
     b[31]^=0x11
     return bytes(b)
 
+USB_V2 = 'nrf-v2'
+
+
+def wire_frame(data: bytes, radio=False) -> bytes:
+    """Encode one serial write. USB V2 supplies its own length byte over RF."""
+    if not radio:
+        return data
+    air = radio_frame(data)
+    if radio == USB_V2:
+        return air[:1] + air[2:]
+    return air
+
+
 class StreamDecoder:
     def __init__(self, *, radio=False) -> None:
         self.radio=radio
         self.versions=(VERSION,0xc1) if radio is None else (0xc1 if radio else VERSION,)
+        self.compact = radio == USB_V2
+        self.size = 31 if self.compact else FRAME_SIZE
+        self.length_index = 2 if self.compact else 3
         self.buffer = bytearray()
         self.good = self.bad = self.discarded = 0
 
@@ -75,14 +87,17 @@ class StreamDecoder:
         for byte in data:
             self.buffer.append(byte)
             while self.buffer and (self.buffer[0] not in (REQUEST, RESULT, TELEMETRY, STREAM)
-                    or len(self.buffer) > 1 and self.buffer[1] not in self.versions
-                    or len(self.buffer) > 3 and self.buffer[3] > 18):
+                    or not self.compact and len(self.buffer) > 1 and self.buffer[1] not in self.versions
+                    or len(self.buffer) > self.length_index and self.buffer[self.length_index] > 18):
                 del self.buffer[0]
                 self.discarded += 1
-            if len(self.buffer) < FRAME_SIZE:
+            if len(self.buffer) < self.size:
                 continue
             try:
-                frame = Frame.decode(radio_frame(self.buffer) if self.buffer[1]==0xc1 else bytes(self.buffer))
+                raw = bytes(self.buffer)
+                if self.compact:
+                    raw = raw[:1] + b'\xc1' + raw[1:]
+                frame = Frame.decode(radio_frame(raw) if raw[1] == 0xc1 else raw)
             except ValueError:
                 self.bad += 1
                 self.discarded += 1

@@ -10,7 +10,9 @@
 #define QMI8658_CTRL2				0x03
 #define QMI8658_CTRL3				0x04
 //#define QMI8658_Reserved			0x05
-#define QMI8658_CTRL5				0x06
+#define QMI8658_CTRL5               0x06
+/* CTRL5: gyro [6:4], accel [2:0]. Both LPFs on, mode 11 (13.37% of ODR). */
+#define QMI8658_LPF_120HZ           0x77
 //#define QMI8658_Reserved			0x07
 #define QMI8658_CTRL7				0x08
 #define QMI8658_CTRL8				0x09

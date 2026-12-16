@@ -20,7 +20,15 @@ int main(int argc,char **argv){
         return 0;
     }
 
-    GyroWindow h;float x=123,y=-123;
+    GyroWindow h;float x=123,y=-123,z=100;
+    BoardGyro board;
+    for(unsigned t=0;t<=400;t+=2)
+        CHECK(board.push(uint32_t(0xffffff00UL+t),1,2,.005f*t-1));
+    CHECK(board.mean(144,50,80,x,y,&z,true)&&near(z,.475f));
+    CHECK(!board.mean(145,8,0,x,y,&z,true)&&near(z,.475f));
+    CHECK(!board.push(146,0,0,std::numeric_limits<float>::quiet_NaN()));
+    CHECK(!board.mean(144,8,48,x,y,&z)&&near(z,.475f));
+    x=123;y=-123;
     CHECK(!h.mean(0,8,48,x,y)&&x==123&&y==-123);
     for(unsigned t=0;t<=1000;t+=2)CHECK(h.push(t,float(t)*.001f,2-float(t)*.002f));
     // Analytic integral of a ramp, including endpoints between samples and

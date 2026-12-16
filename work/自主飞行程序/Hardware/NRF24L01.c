@@ -29,7 +29,7 @@ uint8_t NRF24L01_TxAddress[5] = G9_RC_ADDR;		//发送地址，固定5字节
 #define NRF24L01_TX_PACKET_WIDTH		32							//发送数据包宽度，范围：1~32字节
 uint8_t NRF24L01_TxPacket[NRF24L01_TX_PACKET_WIDTH];				//发送数据包
 
-uint8_t NRF24L01_PcAddress[5]={0x91,0x92,0x93,0x94,0x95};
+uint8_t NRF24L01_PcAddress[5] = G9_PC_ADDR;
 uint8_t NRF24L01_RxPipe;
 static uint8_t AsyncTxBusy;
 static uint32_t AsyncTxStarted;
@@ -528,13 +528,13 @@ void NRF24L01_Init(void)
 	
 	/*初始化配置一系列寄存器，寄存器值的意义需参考手册中的寄存器描述*/
 	/*以下配置通信双方必须保持一致，否则无法进行通信*/
-	NRF24L01_WriteReg(NRF24L01_CONFIG, 0x08);		//配置寄存器，不屏蔽中断，使能CRC，CRC为1字节，PWR_UP = 0，PRIM_RX = 0
+	NRF24L01_WriteReg(NRF24L01_CONFIG, G9_RF_CFG);
 	NRF24L01_WriteReg(NRF24L01_EN_AA, 0x3F);		//使能自动应答，开启接收通道0~通道5的自动应答
 	NRF24L01_WriteReg(NRF24L01_EN_RXADDR, 0x03);	//通道0接收配对遥控，通道1接收电脑帧
 	NRF24L01_WriteReg(NRF24L01_SETUP_AW, 0x03);		//设置地址宽度，地址宽度为5字节
-	NRF24L01_WriteReg(NRF24L01_SETUP_RETR, 0x03);	//设置自动重传，间隔250us，重传3次
-	NRF24L01_WriteReg(NRF24L01_RF_CH, 0x02);		//射频通道，频率为(2400 + 2)MHz = 2.402GHz
-	NRF24L01_WriteReg(NRF24L01_RF_SETUP, 0x0E);		//射频设置，通信速率为2Mbps，发射功率为0dBm
+	NRF24L01_WriteReg(NRF24L01_SETUP_RETR, 0x05);  /* 250 us, five retries within 4 ms */
+	NRF24L01_WriteReg(NRF24L01_RF_CH, G9_RF_CH);
+	NRF24L01_WriteReg(NRF24L01_RF_SETUP, G9_RF_RATE);
 	
 	/*接收通道0的数据包宽度，设置为宏定义NRF24L01_RX_PACKET_WIDTH指定的值*/
 	NRF24L01_WriteReg(NRF24L01_RX_PW_P0, NRF24L01_RX_PACKET_WIDTH);

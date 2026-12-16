@@ -12,8 +12,15 @@ using namespace g9;
 #endif
 static Attitude att;
 static Navigation nav;
-static FlowVelocity flow_vel;
-static GyroWindow flow_gyro;
+static FlowStream flow_vel;
+static BoardGyro flow_gyro;
+static FlowGeometry flow_geom;
+static Vec3 prep_rate;
+static uint32_t prep_ms;
+static uint16_t prep_lag;
+static bool prep_ok;
+static uint32_t lost_flow, lost_win, work_rej[3];
+static uint16_t prepared;
 #if G9_SYNCHRONOUS_DELAYED
 static DelayedHorizontal delayed;
 #endif
@@ -107,6 +114,11 @@ void FC_ResetEstimator (void) {
     nav.reset ();
     flow_vel.reset ();
     flow_gyro.reset ();
+    flow_geom.reset ();
+    prep_ok = false;
+    prepared = 0;
+    lost_flow = lost_win = 0;
+    memset (work_rej, 0, sizeof (work_rej));
     mission.reset ();
 
     PositionConfig limits = cfg.position ();
@@ -177,7 +189,7 @@ void FC_NavigationCompute (void) {
 }
 
 uint8_t FC_NavigationFinish (uint32_t now) {
-    bool ok = navigationWorker.finish (now);
+    bool ok = navigationWorker.finish (now, work_rej);
     if (ok) read_nav (now);
     if (fix.state != ExtFix::Pending) return ok;
 
@@ -386,8 +398,13 @@ uint8_t FC_Predict (float ax, float ay, float az, float dt) {
 }
 
 uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
+    return FC_BoardPredict (ax, ay, az, now, 0);
+}
+
+uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t stopped) {
     if (worker_on ()) {
         if (has_pred && int32_t (now - pred_ms) <= 0) return 0;
+        if (stopped) nav_frm.flags |= NavigationWorker::Stopped;
         nav_frm.time = now;
         nav_frm.world_down = att.q.rotate (Vec3 (ax, ay, az));
         nav_frm.yaw = FC_State.yaw;
@@ -401,7 +418,7 @@ uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
     Vec3 down (ax, ay, az);
     uint32_t span = has_pred ? uint32_t (now - pred_ms) : 8U;
     if (has_pred && int32_t (span) <= 0) return 0;
-    if (!down.valid () || down.norm () > 4) {
+    if (!down.valid () || down.dot (down) > 16) {
 #if G9_SYNCHRONOUS_DELAYED
         if (lag_on) delayed.invalidate ();
 #endif
@@ -412,7 +429,19 @@ uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
     if (!lag_on) {
         has_pred = true;
         pred_ms = now;
-        return nav.predict (att.q, down, dt) ? 1U : 0U;
+        bool ok;
+        if (stopped && nav.unaided (now)) {
+            if (dt > .05f) return 0;
+            float age = nav.has_flow || nav.has_ext ? dt : 0;
+            nav.x.hold (age);
+            nav.y.hold (age);
+            ok = nav.height.predict (gravity * (att.q.rotate (down).z - 1), dt);
+        } else {
+            ok = nav.predict (att.q, down, dt);
+        }
+        flow_geom.push (now, nav.flow_alt (nav.height.position), FC_State.yaw,
+                        att.q.down_body ().z, nav.tof_ms, ok && nav.hasTof);
+        return ok;
     }
 #if G9_SYNCHRONOUS_DELAYED
     if (!has_pred) {
@@ -428,8 +457,9 @@ uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
         delayed.invalidate ();
         return 0;
     }
-    if (!delayed.predict (now, -gravity * world.x, -gravity * world.y, height.position,
-                          FC_State.yaw, att.q.down_body ().z, nav.tof_ms, nav.hasTof))
+    if (!delayed.predict (now, -gravity * world.x, -gravity * world.y, nav.flow_alt (height.position),
+                          FC_State.yaw, att.q.down_body ().z, nav.tof_ms, nav.hasTof,
+                          stopped && nav.unaided (now)))
         return 0;
     nav.height = height;
     sync_xy ();
@@ -440,14 +470,19 @@ uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
 }
 
 uint8_t FC_Range (float slant, uint32_t now) {
+    return FC_BoardRange (slant, now, 0);
+}
+
+uint8_t FC_BoardRange (float slant, uint32_t now, uint8_t stable) {
     if (worker_on ()) {
+        if (stable) nav_frm.flags |= NavigationWorker::StableRange;
         nav_frm.slant = slant + FC_Parameter (17);
         nav_frm.range_tilt = att.q.down_body ().z;
         nav_frm.range_ms = now;
         nav_frm.flags |= NavigationWorker::Range;
         return 1;
     }
-    return nav.range (slant + FC_Parameter (17), att.q.down_body ().z, now) ? 1U : 0U;
+    return nav.range (slant + FC_Parameter (17), att.q.down_body ().z, now, RangeVar, stable) ? 1U : 0U;
 }
 
 uint8_t FC_Barometer (float h, uint32_t now) {
@@ -460,22 +495,43 @@ uint8_t FC_Barometer (float h, uint32_t now) {
     return nav.barometer (h, now) ? 1U : 0U;
 }
 
-uint8_t FC_GyroSample (uint32_t now, float gx, float gy) {
-    return flow_gyro.push (now, gx, gy) ? 1 : 0;
+uint8_t FC_GyroSample (uint32_t now, float gx, float gy, float gz) {
+    if (flow_gyro.push (now, gx, gy, gz)) return 1;
+    prep_ok = false;
+    return 0;
 }
 
-uint8_t FC_FlowGyro (uint32_t now, uint16_t span, float *gx, float *gy) {
-    return gx && gy && flow_gyro.mean (now, float (span), uint16_t (FC_Parameter (18)), *gx, *gy)
-               ? 1
-               : 0;
+// Phase 1: the exposure ending at next - lag must already be fully sampled.
+void FC_PrepGyro (uint32_t next) {
+    prep_lag = uint16_t (FC_Parameter (18));
+    prep_ms = next;
+    prep_ok = prep_lag >= 8 && flow_gyro.mean (next, 8, prep_lag, prep_rate.x, prep_rate.y,
+                                               &prep_rate.z, true);
+}
+
+uint8_t FC_FlowGyro (uint32_t now, uint16_t span, float *gx, float *gy, float *gz) {
+    if (!gx || !gy || !gz) return 0;
+    uint16_t lag = uint16_t (FC_Parameter (18));
+    if (prep_ok && now == prep_ms && span == 8 && lag == prep_lag) {
+        prep_ok = false;
+        ++prepared;
+        *gx = prep_rate.x;
+        *gy = prep_rate.y;
+        *gz = prep_rate.z;
+        return 1;
+    }
+    return flow_gyro.mean (now, float (span), lag, *gx, *gy, gz);
 }
 
 void FC_FlowGap (void) {
+    ++lost_flow;
+    flow_res = 0;
+    prep_ok = false;
     flow_vel.gap ();
 }
 
 uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t motion,
-                 uint32_t shutter, float dt, float gx, float gy, uint32_t now) {
+                 uint32_t shutter, float dt, float gx, float gy, float gz, uint32_t now) {
     flow_res = 0;
     FlowSample s;
     s.dx = dx;
@@ -484,16 +540,16 @@ uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t m
     s.observation = obs;
     s.motion = motion;
     s.shutter = shutter;
-    s.dt = dt;
-    s.height = nav.height.position;
-    s.tilt_cos = att.q.down_body ().z;
-    s.range_age = nav.hasTof ? float (uint32_t (now - nav.tof_ms)) * .001f : 1.0e6f;
-    s.gyro = Vec3 (gx, gy, 0);
+    s.height = s.range_age = 0;
+    s.tilt_cos = 1;
+    s.gyro = Vec3 (gx, gy, gz);
 
+    if (!finite (dt) || dt < .001999f || dt > .050001f) { FC_FlowGap (); return 0; }
+    uint16_t width = uint16_t (dt * 1000 + .5f);
+    if (fabsf (dt * 1000 - float (width)) > .001f) { FC_FlowGap (); return 0; }
+    s.dt = float (width) / 1000;
     if (lag_on) {
-        if (!has_pred || !finite (dt) || dt < .001999f || dt > .050001f) return 0;
-        uint16_t width = uint16_t (dt * 1000 + .5f);
-        if (fabsf (dt * 1000 - float (width)) > .001f) return 0;
+        if (!has_pred) { FC_FlowGap (); return 0; }
         if (worker_on ()) {
             if (!frm_ready || nav_frm.time != now) return 0;
             nav_frm.optical = s;
@@ -513,10 +569,32 @@ uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t m
 #endif
     }
 
-    if (!flow_vel.update (s, FC_State.yaw)) return 0;
+    FlowGeometryMean geom;
+    uint16_t lag = uint16_t (FC_Parameter (22));
+    if (has_pred && flow_geom.mean (now, width, lag, geom)) {
+        s.height = geom.eff_alt;
+        s.range_age = geom.range_age;
+#if G9_SYNCHRONOUS_DELAYED
+    } else if (!has_pred && !lag) {
+        s.height = nav.flow_alt (nav.height.position);
+        s.tilt_cos = att.q.down_body ().z;
+        s.range_age = nav.hasTof ? float (uint32_t (now - nav.tof_ms)) * .001f : 1.0e6f;
+        // Untimed FC_Predict callers supply only the current pose.
+        sin_cos (FC_State.yaw, geom.sin_div_h, geom.cos_div_h);
+        geom.eff_alt = 1;
+        geom.var_ratio = 0;
+#endif
+    } else {
+        ++lost_win;
+        flow_vel.gap ();
+        return 0;
+    }
+    if (!flow_vel.ingest (s, geom, now)) return 0;
     FC_State.flow_forward = flow_vel.raw.x;
     FC_State.flow_right = flow_vel.raw.y;
-    flow_res = nav.flow (flow_vel.filtered, FC_State.yaw, flow_vel.variance, now) ? 1U : 0U;
+    float var = flow_vel.variance + geom.err_sq (FC_Parameter (24), s.dt);
+    flow_res = nav.flow_world (flow_vel.filtered, var, now);
+    if (!flow_res) flow_vel.distrust ();
     return flow_res;
 }
 
@@ -561,7 +639,15 @@ uint8_t FC_External (float x, float y, float h, float variance, uint32_t sample,
 
 void FC_NavigationDiagnostics (uint32_t now, FC_NavDiagnostics_t *r) {
     if (!r) return;
+    r->prepared = prepared;
+    r->missing = lost_flow;
+    r->window = lost_win;
+    r->optical = flow_vel.rejected;
+    r->innovation = nav.rej_flow;
     if (worker_on ()) {
+        r->window += work_rej[0];
+        r->optical = work_rej[1];
+        r->innovation = work_rej[2];
         read_nav (now);
         r->enabled = 1;
         r->valid = nav_pub.valid_xy;
@@ -578,6 +664,11 @@ void FC_NavigationDiagnostics (uint32_t now, FC_NavDiagnostics_t *r) {
     r->valid = valid_xy (now) ? 1 : 0;
     r->flow_result = flow_res;
 #if G9_SYNCHRONOUS_DELAYED
+    if (lag_on) {
+        r->window += delayed.rej_geom;
+        r->optical = delayed.rej_opt;
+        r->innovation = delayed.rej_innov;
+    }
     r->pending_flow = lag_on ? uint8_t (delayed.pend_flow ()) : 0;
     r->accepted_flow = lag_on ? delayed.accepted : flow_vel.accepted - nav.rej_flow;
     r->rejected_queue = lag_on ? delayed.rej_queue : 0;

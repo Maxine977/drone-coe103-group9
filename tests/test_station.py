@@ -7,7 +7,7 @@ import threading
 import time
 import unittest
 import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from groundstation.station import Station
@@ -178,6 +178,29 @@ class StationTests(unittest.TestCase):
         result=self.job('parameter_read',{'ids':[1]})
         self.assertAlmostEqual(result['value']['1']['pending'],.8)
 
+    def test_history_cursor_minute_wrap_and_new_session(self):
+        st=self.station
+        with st.lock:
+            # Cross the 32-bit millisecond wrap at 500 samples/s.
+            def emit(t):
+                st._receive(dict(name='scope_accel',group=56,sample_ms=(t-5000)&0xffffffff,
+                                 values={'ax':t,'ay':0,'az':0}))
+            for t in range(0,64000,2): emit(t)
+            initial=st.snapshot(0)
+            rows=initial['history']
+            self.assertLessEqual(rows[0]['values']['ax'],4000)
+            self.assertGreater(rows[0]['values']['ax'],0)
+            self.assertEqual(len(st.snapshot()['history']),1500)
+            cursor=(initial['sequence'],initial['epoch'])
+            self.assertEqual(st.snapshot(*cursor)['history'],[])
+            emit(64000); emit(64002)
+            self.assertEqual([r['values']['ax'] for r in st.snapshot(*cursor)['history']],[64000,64002])
+            st._play(dict(event='transport_reset'))
+            emit(2)
+            reset=st.snapshot(*cursor)
+            self.assertNotEqual(reset['epoch'],cursor[1])
+            self.assertEqual([r['values']['ax'] for r in reset['history']],[2])
+
     def test_replay_ages_use_recorded_time_and_do_not_mutate_evidence(self):
         with self.station.lock:
             self.station.mode='replay'; self.station.replay_clock=12
@@ -233,6 +256,28 @@ class StationTests(unittest.TestCase):
         self.assertFalse(transport.closed); self.assertFalse(self.station.connected)
         self.assertEqual(self.job('disconnect')['state'],'done'); self.assertTrue(transport.closed)
         self.connect()
+
+    def test_missing_renewal_ack_with_continuing_frames(self):
+        # Exercise only the scheduler, without a second reader on the transport.
+        station=Station.__new__(Station)
+        station.streaming=True
+        station.poll_schedule,station.poll_rate='imu',100
+        station.stream_start=station.next_renew=time.monotonic()
+        client=station.client=Mock(stream_frames=30,stream_received=station.stream_start)
+        timeout=UncertainResult(Frame(0x90,13,1,0,7))
+        def lost_ack(*args):
+            client.stream_frames+=8
+            raise timeout
+        client.subscribe.side_effect=lost_ack
+        station._stream_step(station.next_renew)
+        self.assertTrue(station.streaming and station.stream_warning)
+        self.assertGreater(station.next_renew,station.stream_start)
+        client.subscribe.side_effect=None
+        station._stream_step(station.next_renew)
+        self.assertFalse(station.stream_warning)
+        client.stream_received=station.next_renew
+        client.subscribe.side_effect=timeout
+        with self.assertRaises(UncertainResult):station._stream_step(station.next_renew)
 
     def test_stream_reconnect_and_recorded_scope(self):
         links=[]

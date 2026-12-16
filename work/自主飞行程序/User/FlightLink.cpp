@@ -60,7 +60,7 @@ static struct {
 
 static Frame latest, claimed;
 static const uint8_t slow[] = {32, 50, 35, 36, 33, 37, 38, 39, 40, 41,
-                               44, 48, 51, 34, 47, 42, 43, 45, 46, 49};
+                               44, 48, 51, 34, 47, 42, 43, 45, 46, 49, FlowHealthGroup};
 static const uint8_t focus[][6] = {{35, 36, 33, 35, 36, 41}, {40, 44, 41, 40, 44, 41},
                                    {34, 38, 47, 34, 38, 34}, {52, 52, 52, 52, 52, 52},
                                    {34, 34, 34, 34, 34, 34}, {40, 40, 40, 40, 40, 40},
@@ -136,18 +136,20 @@ static uint8_t next_group () {
     return group;
 }
 
-void FL_StreamTick (uint32_t now) {
-    if (!stream.period) return;
+uint8_t FL_StreamTick (uint32_t now) {
+    if (!stream.period) return 0;
     if (now - stream.renewed >= LeaseMs) {
         clear_stream ();
-        return;
+        return 0;
     }
-    if (int32_t (now - stream.next) < 0) return;
+    if (int32_t (now - stream.next) < 0) return 0;
 
     // Skip missed periods so a late tick cannot trigger a burst.
     stream.next += stream.period;
     if (int32_t (now - stream.next) >= 0) stream.next = now + stream.period;
 
+    // A deferred frame expires only when the next sample replaces it.
+    const uint8_t dropped = stream.ready;
     latest.kind = Stream;
     latest.session = stream.session;
     latest.sequence = ++stream.sequence;
@@ -161,14 +163,15 @@ void FL_StreamTick (uint32_t now) {
         latest.type = next_group ();
         if (!telemetry (0, latest.type, latest)) {
             stream.ready = 0;
-            return;
+            return 1 + dropped;
         }
     }
     stream.ready = 1;
+    return dropped;
 }
 
-uint8_t FL_StreamTake (void) {
-    if (!stream.ready) return 0;
+uint8_t FL_StreamTake (uint8_t radio_busy) {
+    if (!stream.ready || (stream.source != 1 && radio_busy)) return 0;
     claimed = latest;
     stream.ready = 0;
     return stream.source;

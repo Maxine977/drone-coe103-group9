@@ -34,9 +34,19 @@ STACK=RAM+0x4400;TOP=RAM+0x5000;RETURN=FLASH+0xfff0
 # position=velocity=0 specialized out. Rebind explicitly
 # after rebuilding, rather than guessing an ABI from the unchanged mangled name.
 BOUND_BINARY='4b2fe63a56aceede37ee6bc42d8f6feedf2688b30a7614726d466fbb5b2c1329'
-# AC6 fromelf: fuse takes Optical in r0, loads the worker into r8.
+# AC6 fromelf: fuse takes Optical in r0, loads the worker directly (r8 or r9).
 # Pin both addresses and check the embedded filter layout against DWARF.
 WORKER_BINARIES={
+    '5c18b4bc7512a35c598b2a7d0229c6d1e19a20d6d1dbe0b751770bef0a119931':(0x20000f90,0x080078c5),
+    'd2f033994785646d927e668cd1a38c3946d79b7d1c8668e182ca678ff91d8c09':(0x20000f14,0x0800862d),
+    'be58ff63cc0288c43c0498996caa4d7e76531596c19c0215f1dd7449452fa98d':(0x20000f14,0x0800860d),
+    '84bb0cec15790dec6ecfa29bd0047cd4294116dc5afa477877b308cfd5156fd4':(0x20000f0c,0x08008569),
+    'fe1b4339bc9471355f0ea1e62e20585eac81e1bfd45d2f1ef55fed7a551f13d5':(0x20000f0c,0x08008371),
+    '9429db2cba9b37f4e284236f9a54e107ebe68230d99b35a8f3fcda562cb33fb9':(0x20000e94,0x0800831d),
+    '712bbc30791f6d3c31c5c690e5510d7a16a278d03280bbc4ad1ea8ff3187fb24':(0x20000e8c,0x08008359),
+    'e8502b3e38f260de9cf99e052f0eeb06eac9aa4ab0c78643590439aa98ad36d8':(0x20000e8c,0x0800819d),
+    'c9838026d07d388ca233f08b477b574f25e662acf4feab44cf323ed14a25edc9':(0x20000ec8,0x080081c5),
+    '5616c33b735f336c5daa561dcd27b8ebb4742d8686ed76727a8f1d3f018bfedc':(0x20000ebc,0x08008175),
     '7a5619d128ff0726c568f5b25c2d17492582da8f1e2375a8f7d2efd1e1f292ef':(0x20000ebc,0x08008175),
     '0b7fcf6ea7fc83fd32d212cc24b8987c45cbef1b65981a31051d692cbe74c8a3':(0x20000e40,0x08007f39),
     '1922b4c734064a19ad96e7a9c7e68a5437b3d1875372c602a10af72336482ae9':(0x20000f1c,0x08007dbd),

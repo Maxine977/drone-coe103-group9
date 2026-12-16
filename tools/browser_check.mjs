@@ -23,6 +23,19 @@ try{
    const ok=document.querySelector('#finding').textContent.includes('数据不完整')&&!document.querySelector('#stop').disabled;
    state.recording=prior;render();return ok;
  });
+ await check('long errors do not shift plots or replace their SVG',()=>{
+   const plot=$('height-chart'), svg=plot.querySelector('svg'), prior=state.error;
+   const before=plot.getBoundingClientRect();
+   state.error='记录失败，暂时无法写入数据。'.repeat(20);render();
+   const after=plot.getBoundingClientRect();
+   state.error=prior;render();
+   return svg && svg===plot.querySelector('svg') && before.top===after.top && before.width===after.width;
+ });
+ await check('gaps are blank and subpixel peaks survive compression',()=>{
+   const rows=[0,1,2,3,4,5,6,7,8,9].map(t=>({t,values:{v:t===2?500:t===4?null:1}}));
+   const path=tracePath({rows,field:'v',gap:2}, t=>t/10, v=>v);
+   return path.includes('500.00') && path.split('M').length===3;
+ });
  await check('sensor diagnostics explicit simulated origin',()=>state.latest.sensor_health?.values.ready_mask&128);
  await check('delayed diagnostics distinguish queued from fused',()=>{
    const saved=state.latest.navigation_health,view=activeView;
@@ -84,11 +97,53 @@ try{
    }
  }
  await page.setViewport({width:1440,height:900});
+ await page.eval(()=>{location.hash='sensors';$('schedule').value='imu';$('schedule').onchange();$('poll-rate').value='50';$('set-schedule').click();});
+ await sleep(2000);
+ await check('ordinary IMU mode plots three axes without scope',()=>state.schedule==='imu'&&$('scope-panel').hidden&&$('signal-chart').querySelectorAll('path[d*="L"]').length===3);
+ await check('raw fields open single traces, even when paused',()=>{
+    $('freeze').click();
+    const draw = field=>document.querySelector(`.plot-field[data-group="raw_imu"][data-field="${field}"]`).click();
+    draw('ax'); draw('gy');
+    const ok=$('signal-legend').textContent==='gy'&&$('signal-chart').querySelectorAll('path[d*="L"]').length===1;
+    $('freeze').click(); return ok;
+ });
+ await check('frame counter handles split bursts, wrap, gaps and mode changes',()=>{
+    const counter=new LinkWindow();
+    const sample=(now,sequence,stream_gaps,seq,schedule='gyro')=>counter.add({connected:true,streaming:true,epoch:'test',schedule,poll_rate:250,sequence,stream_gaps,history:seq.map(sequence=>({sequence}))},now);
+    sample(0,1,18,[65535]);sample(400,5,18,[65535,65535,0,0]);sample(1200,9,19,[0,2,2,2]);
+    const w=counter.read(); sample(1400,10,19,[1],'accel');
+    return w.got===2&&w.lost===1&&w.pct==='33.3'&&!counter.read();
+ });
  await page.eval(async()=>{location.hash='overview';document.querySelector('#schedule').value='accel';document.querySelector('#schedule').onchange();document.querySelector('#set-schedule').click();});
  await sleep(1500);
  await check('scope subscription and distinct sample clock',()=>state.streaming&&state.poll_rate===250&&state.distinct_per_second.scope_accel>400&&document.querySelector('#stream-status').textContent.includes('主动推流'));
  await page.eval(()=>{location.hash='sensors';});await sleep(500);
  await check('scope renders samples',()=>!document.querySelector('#scope-panel').hidden&&document.querySelector('#scope-chart path[d*="L"]')&&document.querySelector('#scope-rate').textContent.includes('样本/秒'));
+ await sleep(3600);
+ await check('scope history spans multiple seconds and polling is incremental',()=>{
+   const rows=traces.window('scope_accel',15000);
+   return rows.length>1800 && rows.at(-1).t-rows[0].t>4000 && state.history.length<1000;
+ });
+ await page.eval(()=>{
+   $('span').value='60';$('span').onchange();$('freeze').click();
+   const p=$('scope-chart').querySelector('path');
+   window.savedTrace={node:p, d:p.getAttribute('d'), sequence:state.sequence};
+ });
+ await sleep(700);
+ await check('freeze holds geometry while telemetry advances',()=>{
+   const p=$('scope-chart').querySelector('path');
+   return p===savedTrace.node && p.getAttribute('d')===savedTrace.d && state.sequence>savedTrace.sequence;
+ });
+ await check('resume catches up without dropping the old samples',()=>{
+   $('freeze').click();
+   const rows=traces.window('scope_accel',60000);
+   return savedTrace.node.getAttribute('d')!==savedTrace.d && rows.at(-1).t-rows[0].t>4500;
+ });
+ await check('raw field search survives refresh',()=>{
+   $('filter').value='ax';render();
+   const ok=!cards.get('scope_accel').hidden && cards.get('barometer').hidden;
+   $('filter').value='';render();return ok;
+ });
  await page.screenshot({path:'build/browser-check/scope.jpg'});
  await page.setViewport({width:390,height:844});await sleep(500);
  await check('scope fits phone',()=>document.documentElement.scrollWidth<=innerWidth+1);

@@ -49,7 +49,7 @@ static void synchronous_reference(unsigned delay,unsigned lag,uint32_t start,flo
         if(f.flags&W::External)ext=FC_External(f.ext_pos.x,f.ext_pos.y,f.ext_pos.z,
                                             f.ext_var,f.ext_ms,f.time);
         unsigned flow=FC_Flow(f.optical.dx,f.optical.dy,f.optical.quality,f.optical.observation,f.optical.motion,
-                             f.optical.shutter,.008f,0,0,f.time);
+                             f.optical.shutter,.008f,0,0,0,f.time);
         FC_Refresh(f.time);FC_NavDiagnostics_t d;FC_NavigationDiagnostics(f.time,&d);
         W::Publication p=run(w,f,f.time+3);
         CHECK(p.present&&p.sequence==k&&p.time==f.time&&p.epoch==status(w).epoch);
@@ -124,7 +124,7 @@ static void validation_and_freshness(){
     W w;W::Config c;c.img_lag=201;CHECK(!w.req_reset(c)&&status(w).resets==0);
     c.img_lag=48;CHECK(w.req_reset(c));
     CHECK(!w.submit(frame(9),8));CHECK(!w.submit(frame(8),25));
-    W::Frame f=frame(8);f.range_ms=9;CHECK(!w.submit(f,8));f=frame(8);f.flags=16;CHECK(!w.submit(f,8));
+    W::Frame f=frame(8);f.range_ms=9;CHECK(!w.submit(f,8));f=frame(8);f.flags=64;CHECK(!w.submit(f,8));
     CHECK(w.submit(frame(8),8));CHECK(!w.submit(frame(8),8)&&!w.submit(frame(7),8));
     CHECK(status(w).rej_input==6&&status(w).queued==1&&status(w).fault==W::NoFault);
     CHECK(w.begin(8));compute(w);CHECK(w.finish(8));

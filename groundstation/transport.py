@@ -1,6 +1,6 @@
 """Bounded transports. Factory-compatible describes the radio payload, not USB framing."""
 from __future__ import annotations
-from .protocol import radio_frame
+from .protocol import USB_V2, wire_frame
 import ctypes
 import os
 from pathlib import Path
@@ -10,7 +10,8 @@ import time
 
 PROFILES = {
     'uart-raw32': {'description':'Direct USART1, 115200 8N1; unwrapped 32-byte frames', 'baud':115200},
-    'nrf-raw32': {'description':'Explicit transparent 32-byte bridge; PC pipe address 91 92 93 94 95; configure bridge separately', 'baud':115200},
+    USB_V2: {'description':'CH340 USB V2, 31 serial bytes per radio packet', 'baud':115200},
+    'nrf-raw32': {'description':'Legacy firmware and transparent raw32 radio only', 'baud':115200},
 }
 
 class SerialTransport:
@@ -19,7 +20,9 @@ class SerialTransport:
         try: import serial
         except ImportError as e: raise RuntimeError('Install serial support: python -m pip install -r groundstation/requirements.txt') from e
         self.port, self.profile = port, profile
-        self.radio = profile=='nrf-raw32'
+        self.radio = USB_V2 if profile == USB_V2 else profile == 'nrf-raw32'
+        if self.radio == USB_V2 and baud not in (None, 115200):
+            raise ValueError('USB V2 requires the paired 115200 baud setting')
         # No URL schemes or automatic DTR pulse. These adapters need only TX/RX.
         self.serial = serial.Serial(port=None,baudrate=baud or PROFILES[profile]['baud'],timeout=0,write_timeout=.2)
         self.serial.dtr = self.serial.rts = False
@@ -27,7 +30,7 @@ class SerialTransport:
         self.serial.open()
     def write(self, data: bytes):
         if len(data)!=32: raise ValueError('Only complete raw32 frames may be transmitted')
-        if self.radio: data=radio_frame(data)
+        data = wire_frame(data, self.radio)
         if self.serial.write(data)!=len(data): raise OSError('Short serial write; result unknown')
     def read(self, timeout: float) -> bytes:
         self.serial.timeout = max(0,timeout)

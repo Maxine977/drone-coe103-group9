@@ -22,9 +22,10 @@ void PID_Init (PID_t *s) {
     s->Primed = 0;
 }
 
-void PID_Update (PID_t *s, float dt) {
+static void update (PID_t *s, float dt, float diff_hz) {
     Pid pid;
     load_pid (pid, *s);
+    pid.config.diff_hz = diff_hz;
     pid.deriv = s->Derivative;
     pid.prev_meas = s->PreviousActual;
     pid.primed = s->Primed != 0;
@@ -37,6 +38,15 @@ void PID_Update (PID_t *s, float dt) {
     s->PreviousActual = pid.prev_meas;
     s->Derivative = pid.deriv;
     s->Primed = pid.primed;
+}
+
+void PID_Update (PID_t *s, float dt) {
+    update (s, dt, 20.0f);
+}
+
+void PID_UpdateVel (PID_t *s) {
+    // One decade below the 125 Hz update rate; only D sees this filter.
+    update (s, .008f, 12.5f);
 }
 
 void G9_PID_Track (PID_t *s, float applied, float dt) {

@@ -44,7 +44,7 @@ bool DelayedHorizontal::configure (const FlowConfig& flow, uint16_t delay, float
 }
 
 bool DelayedHorizontal::predict (uint32_t now, float ax, float ay, float h, float yaw, float tilt,
-                                 uint32_t range_ms, bool seen) {
+                                 uint32_t range_ms, bool seen, bool hold) {
     G9_NAV_TRACE (1, 0, 0, 0);
     if (!valid ()) return false;
     if (!finite (ax) || !finite (ay) || fabsf (ax) > 100 || fabsf (ay) > 100) {
@@ -52,6 +52,19 @@ bool DelayedHorizontal::predict (uint32_t now, float ax, float ay, float h, floa
         ++x.rejectedPredictions;
         ++y.rejectedPredictions;
         return false;
+    }
+    if (hold) {
+        // Drop pre-stop motion once. Keep collecting history for the next image.
+        if (x.current.velocity || y.current.velocity || x.current.bias || y.current.bias) {
+            float var = x.current.P[0][0]; // paired axes share the covariance
+            x.reset (x.time (), x.current.position);
+            y.reset (y.time (), y.current.position);
+            x.current.P[0][0] = x.anchor.P[0][0] = var;
+            y.current.P[0][0] = y.anchor.P[0][0] = var;
+            flow_cnt = flow_head = 0;
+            has_push = false;
+        }
+        ax = ay = 0;
     }
     if (!x.pred_pair (now, ax, &y, ay)) return false;
     geometry.push (now, h, yaw, tilt, range_ms, seen);
@@ -108,6 +121,7 @@ bool DelayedHorizontal::fuse (const Optical& optical) {
     DelayedAxis::Prepared px, py;
     if (!x.prep_avg (optical.vx, optical.variance, optical.end, optical.width, optical.gate, px, &y,
                      optical.vy, &py)) {
+        conv.gap ();
         ++rej_innov;
         G9_NAV_TRACE (5, &optical, sizeof (optical), 0);
         return false;
@@ -138,10 +152,16 @@ DelayedHorizontal::ObservationResult
 DelayedHorizontal::observe (const FlowSample& input, uint32_t time, uint16_t width, float gate) {
     G9_NAV_TRACE (3, 0, 0, 0);
     Optical optical;
-    if (!convert (input, time, width, gate, optical)) return ObservationRejected;
+    uint32_t prev = pos_lag ? last_end + img_lag : fuse_read;
+    if (time - prev != 8U) conv.gap ();
+    if (!convert (input, time, width, gate, optical)) {
+        conv.gap ();
+        return ObservationRejected;
+    }
     if (!pos_lag) return fuse (optical) ? ObservationFused : ObservationRejected;
     if (flow_cnt == FlowQueueCapacity ||
         (has_push && int32_t (optical.end - width - last_end) < 0)) {
+        conv.gap ();
         ++rej_queue;
         return ObservationRejected;
     }

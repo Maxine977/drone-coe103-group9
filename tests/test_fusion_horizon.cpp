@@ -47,7 +47,7 @@ int main(){
     CHECK(h.pend_flow()==0&&h.rej_innov==16&&h.accepted==0); // expired history rejects, never stalls
     // Geometry is converted on admission; invalid later geometry cannot erase it.
     begin(h,100);prediction(h,8);prediction(h,16);CHECK(h.observe(optical(),16,8)==DelayedHorizontal::ObservationQueued);
-    for(unsigned t=24;t<=120;t+=8)CHECK(h.predict(t,0,0,.5f,0,.8f,t,true));
+    for(unsigned t=24;t<=120;t+=8)CHECK(h.predict(t,0,0,.5f,0,.76f,t,true));
     CHECK(h.accepted==1&&h.rej_geom==0);
     // With image delay already greater than the reservation, don't add it again.
     begin(h,100,160);for(unsigned t=8;t<=240;t+=8)prediction(h,t);

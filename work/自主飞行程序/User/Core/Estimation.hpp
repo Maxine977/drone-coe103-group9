@@ -36,26 +36,41 @@ public:
     AxisFilter () { reset (); }
 
     void reset (float p = 0, float v = 0);
+    void hold (float dt);
     bool predict (float acc, float dt);
     bool observe (float value, float variance, unsigned comp, float gate = 5);
 };
+
+// Vertical observation variances (m^2), shared by both prediction paths.
+const float RangeVar = .03f * .03f;
+const float BaroVar = .60f * .60f;
 
 struct Navigation {
     AxisFilter x, y, height;
     uint32_t flow_ms, tof_ms, baro_ms, ext_ms;
     bool has_flow, hasTof, has_baro, has_ext;
     float baro_bias;
-    bool baro_adj;
+    bool baro_adj, lifted;
     uint32_t rej_flow, rej_range, rej_ext;
 
     Navigation () { reset (); }
 
     void reset ();
     bool predict (const Quaternion& attitude, const Vec3& down, float dt);
+    bool flow_world (const Vec3& w, float variance, uint32_t now);
     bool flow (const Vec3& body_vel, float yaw, float variance, uint32_t now);
-    bool range (float slant, float tilt_cos, uint32_t now, float variance = .0009f);
-    bool barometer (float rel_alt, uint32_t now, float variance = .09f);
+    bool range (float slant, float tilt_cos, uint32_t now, float variance = RangeVar,
+                bool reacquire = false);
+    bool barometer (float rel_alt, uint32_t now, float variance = BaroVar);
     bool external (const Vec3& position, float variance, uint32_t sample, uint32_t now);
+    // A disarmed board has no useful inertial track once both aids expire.
+    bool unaided (uint32_t now) const {
+        return !(has_flow && fresh (now, flow_ms, 200)) && !(has_ext && fresh (now, ext_ms, 200));
+    }
+    // A barometric transient cannot establish clearance over the floor.
+    float flow_alt (float h) const {
+        return !lifted && h >= .15f ? 0 : h;
+    }
     bool valid_xy (uint32_t now) const;
     bool valid_z (uint32_t now) const;
 

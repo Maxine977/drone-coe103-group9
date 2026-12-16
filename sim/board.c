@@ -17,7 +17,8 @@ volatile Perf_t Perf;
 volatile uint32_t FlightMillis;
 volatile uint8_t Store_Busy;
 uint16_t Store_Data[16];
-uint8_t NRF24L01_TxAddress[5],NRF24L01_PcAddress[5]={0x91,0x92,0x93,0x94,0x95},NRF24L01_RxAddress[5]={0x11,0x22,0x33,0x44,0x55};
+#include "Pair.h"
+uint8_t NRF24L01_TxAddress[5],NRF24L01_PcAddress[5]=G9_PC_ADDR,NRF24L01_RxAddress[5]=G9_RC_ADDR;
 uint8_t NRF24L01_TxPacket[32],NRF24L01_RxPacket[32],NRF24L01_RxPipe;
 volatile uint32_t Serial_Errors,Serial_TxErrors,Serial_RxDropped;
 static uint32_t irq_mask,disabled;
@@ -100,9 +101,10 @@ uint8_t SensorHub_Imu(uint32_t now){
     Sensors.gx=quantize(observation[4]*RAD_TO_DEG*16);Sensors.gy=quantize(observation[3]*RAD_TO_DEG*16);Sensors.gz=quantize(-observation[5]*RAD_TO_DEG*16);
     Sensors.imu_ms=now;Sensors.sample_seen|=1U;return 1;
 }
-uint8_t SensorHub_Range(uint32_t now){
+uint8_t SensorHub_Range(uint32_t now,uint16_t *mm,uint8_t *status){
     if(disabled&2U || now-Sensors.range_ms<40U)return 0;
-    Sensors.range_m=observation[6];Sensors.range_ms=now;Sensors.sample_seen|=2U;return 1;
+    if(!(observation[6]>=0 && observation[6]<=65)) return RangeInvalid;
+    *mm=(uint16_t)(observation[6]*1000+.5f);*status=0;return RangeOk;
 }
 uint8_t SensorHub_Baro(uint32_t now){if(disabled&4U)return 0;Sensors.pressure=observation[7];Sensors.temperature=25;Sensors.baro_ms=now;Sensors.sample_seen|=8U;return 1;}
 uint8_t SensorHub_Mag(uint32_t now){

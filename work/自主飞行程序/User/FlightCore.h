@@ -23,6 +23,8 @@ typedef struct {
 extern FC_State_t FC_State;
 
 typedef struct {
+    uint32_t missing, window, optical, innovation;
+    uint16_t prepared;
     uint32_t accepted_flow, rejected_queue, accepted_external, window_end_age_ms;
     uint8_t enabled, valid, flow_result, pending_flow;
 } FC_NavDiagnostics_t;
@@ -81,13 +83,16 @@ uint8_t FC_Predict (float ax, float ay, float az, float dt);
 /* Required for delayed navigation. First sample seeds an 8ms start segment;
  * later calls use actual timestamps. Duplicate/backward time is rejected. */
 uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now);
+uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t stopped);
 uint8_t FC_Range (float slant_m, uint32_t now);
+uint8_t FC_BoardRange (float slant, uint32_t now, uint8_t stable);
 uint8_t FC_Barometer (float relative_m, uint32_t now);
-uint8_t FC_GyroSample (uint32_t sample_ms, float gx_rad, float gy_rad);
-uint8_t FC_FlowGyro (uint32_t optical_ms, uint16_t interval_ms, float *gx_rad, float *gy_rad);
+uint8_t FC_GyroSample (uint32_t sample_ms, float gx_rad, float gy_rad, float gz_rad);
+void FC_PrepGyro (uint32_t next_ms);
+uint8_t FC_FlowGyro (uint32_t optical_ms, uint16_t interval_ms, float *gx_rad, float *gy_rad, float *gz_rad);
 void FC_FlowGap (void); /* missing/uncertain burst: reset flow LPF, retain navigation aging */
 uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t observation, uint8_t motion,
-                 uint32_t shutter, float dt, float gx_rad, float gy_rad, uint32_t now);
+                 uint32_t shutter, float dt, float gx_rad, float gy_rad, float gz_rad, uint32_t now);
 /* FC_Flow: 0 rejected, 1 fused, 2 queued. Only fused observations update health. */
 uint8_t FC_Magnetic (float mx, float my, float mz, float norm, float declination, float dt);
 uint8_t FC_External (float x, float y, float h, float variance, uint32_t sample_ms, uint32_t now);

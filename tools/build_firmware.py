@@ -5,6 +5,7 @@ paths in legacy ARMASM and the Windows assembler. Source bytes are not changed.
 """
 from __future__ import annotations
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -32,6 +33,7 @@ def verify_stack_layout(map_path):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('-j', '--jobs', type=int, default=min(8, os.cpu_count() or 1), help='parallel compiler processes')
     parser.add_argument('--compiler-root', type=Path, default=Path(os.environ.get('LOCALAPPDATA', '')) / 'Keil_v5/ARM/ARMCLANG')
     parser.add_argument('--output', type=Path)
     target = parser.add_mutually_exclusive_group()
@@ -42,6 +44,8 @@ def main() -> int:
     optimization.add_argument('--no-lto', dest='lto', action='store_false', help='diagnostic build only; flight image may exceed reserved Flash')
     parser.set_defaults(lto=True)
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error('--jobs must be positive')
     folder=('build/remote' if args.remote else 'build/bench-capture' if args.bench_capture else 'build/firmware')+('-lto' if args.lto else '-no-lto')
     out = (args.output or ROOT / folder).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -77,8 +81,11 @@ def main() -> int:
     definitions = [] if args.remote else ['-DG9_BENCH_CAPTURE=1'] if args.bench_capture else ['-DG9_SYNCHRONOUS_DELAYED=0']
     log_path = out / 'build.log'
     with log_path.open('w', encoding='utf-8') as log:
-        def run(command: list[str]) -> str:
-            r = subprocess.run(command, cwd=out, text=True, encoding='utf-8', errors='replace', stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        def execute(command):
+            return subprocess.run(command, cwd=out, text=True, encoding='utf-8', errors='replace',
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+        def record(command, r):
             log.write(' '.join(command) + '\n' + r.stdout + '\n')
             log.flush()
             if r.returncode:
@@ -87,23 +94,34 @@ def main() -> int:
             if 'warning:' in r.stdout or 'Warning:' in r.stdout:
                 print(r.stdout.strip())
             return r.stdout
+
+        def run(command):
+            return record(command, execute(command))
+
         bins = args.compiler_root / 'bin'
         cc, asm, link, convert = [str(bins / n) for n in ['armclang.exe', 'armasm.exe', 'armlink.exe', 'fromelf.exe']]
         version = run([cc, '--version'])
         includes = ['-I' + str(stage / p) for p in ['Start', 'Library', 'User', 'User/Core', 'System', 'Hardware', 'Module']]
+        commands = []
         objects = []
         for n, source in enumerate(sources):
             obj = out / f'{n:03d}_{source.stem}.o'
             if source.suffix.lower() == '.s':
-                run([asm, '--cpu', 'Cortex-M3', '--apcs=interwork', '--pd', '__MICROLIB SETA 1', '-o', str(obj), str(stage/source)])
+                commands.append([asm, '--cpu', 'Cortex-M3', '--apcs=interwork', '--pd', '__MICROLIB SETA 1', '-o', str(obj), str(stage/source)])
             else:
                 flags = ['-std=c++98', '-fno-exceptions', '-fno-rtti', '-fno-threadsafe-statics'] if source.suffix == '.cpp' else ['-std=c99']
                 if args.lto:flags.append('-flto')
-                run([cc, '--target=arm-arm-none-eabi', '-mcpu=cortex-m3', '-mthumb', '-mfloat-abi=soft', '-Oz', '-g',
+                commands.append([cc, '--target=arm-arm-none-eabi', '-mcpu=cortex-m3', '-mthumb', '-mfloat-abi=soft', '-Oz', '-fno-math-errno', '-fno-unroll-loops', '-g',
                      '-ffunction-sections', '-fdata-sections', '-fshort-enums', '-fshort-wchar', '-funsigned-char',
                      '-DSTM32F10X_MD', '-DUSE_STDPERIPH_DRIVER', '-D__MICROLIB', *definitions, *flags, *includes,
                      '-c', str(stage/source), '-o', str(obj)])
             objects.append(str(obj))
+
+        # Compile independent objects concurrently. Preserve link and log order.
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            for command, result in zip(commands, pool.map(execute, commands)):
+                record(command, result)
+
         image = out / ('remote.axf' if args.remote else 'drone.axf')
         map_path = image.with_suffix('.map')
         scatter = ROOT / 'firmware/stm32f103c8.sct'
@@ -117,7 +135,7 @@ def main() -> int:
                                       **({'active_irqs':('TIM1_UP_IRQHandler',)} if args.remote else {}))
         sizes = run([convert, '--text', '-z', str(image)])
         (out/'manifest.json').write_text(json.dumps({'compiler': version, 'sources_sha256': manifest,'headers_sha256':headers,
-            'optimization':dict(compile='-Oz',lto=args.lto,fast_math=False),
+            'optimization':dict(compile='-Oz -fno-math-errno -fno-unroll-loops',lto=args.lto,fast_math=False,jobs=args.jobs),
             'objects_sha256':{Path(p).name:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in objects},
             'build_mode':'remote' if args.remote else 'bench_capture_motors_disabled' if args.bench_capture else 'flight','definitions':definitions,
             'capture_format':dict(magic='G9CP',version=2,packet_bytes=96,baud=921600,snapshot_hz=500) if args.bench_capture else None,

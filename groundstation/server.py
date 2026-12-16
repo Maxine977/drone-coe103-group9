@@ -9,7 +9,7 @@ import queue
 import secrets
 import tempfile
 import zipfile
-from urllib.parse import urlsplit, unquote, quote
+from urllib.parse import urlsplit, unquote, quote, parse_qs
 from .parameters import CATALOG
 from .recording import export_csv, recording_parts
 from .transport import PROFILES
@@ -48,7 +48,16 @@ def make_server(station, port=8765):
             if not self.allowed_host(): self.send_data(403,{'error':'Invalid host'}); return
             path=unquote(urlsplit(self.path).path)
             try:
-                if path=='/api/state': self.send_data(200,dict(station.snapshot(),token=token)); return
+                if path=='/api/state':
+                    query=parse_qs(urlsplit(self.path).query)
+                    if 'after' in query:
+                        cursor=query['after'][0]
+                        if not cursor.isdecimal() or len(cursor)>20:
+                            self.send_data(400,{'error':'Invalid cursor'}); return
+                        snapshot=station.snapshot(int(cursor),query.get('epoch',[None])[0])
+                    else:
+                        snapshot=station.snapshot()
+                    self.send_data(200,dict(snapshot,token=token)); return
                 if path=='/api/catalog': self.send_data(200,dict(parameters=station.parameter_catalog(),profiles=PROFILES)); return
                 if path=='/api/logs': self.send_data(200,station.logs()); return
                 if path=='/api/ports':

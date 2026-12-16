@@ -27,7 +27,7 @@ public:
     bool configure (const FlowConfig& flow, uint16_t img_lag_ms, float world_acc_lim,
                     uint16_t pos_lag_ms = 0);
     bool predict (uint32_t now, float ax, float ay, float height, float yaw, float tilt,
-                  uint32_t range_ms, bool seen_range);
+                  uint32_t range_ms, bool seen_range, bool hold = false);
     ObservationResult observe (const FlowSample& optical, uint32_t opt_ms, uint16_t span_ms,
                                float gate = 5);
     bool external (float px, float py, float variance, uint32_t sample, float gate = 5);

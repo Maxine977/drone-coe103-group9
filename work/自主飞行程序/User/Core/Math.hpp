@@ -1,14 +1,21 @@
 #ifndef G9_MATH_HPP
 #define G9_MATH_HPP
 #include <math.h>
+#include <string.h>
 #include <stdint.h>
 
 namespace g9 {
 const float pi = 3.14159265358979323846f;
 const float gravity = 9.80665f;
 
+typedef char Binary32Check[sizeof (float) == sizeof (uint32_t) ? 1 : -1];
+
 inline bool finite (float x) {
-    return x == x && x >= -3.402823466e38f && x <= 3.402823466e38f;
+    // The board and host both use IEEE binary32. Inspect the exponent
+    // directly, including on AC6 targets with finite-only FP defaults.
+    uint32_t bits;
+    memcpy (&bits, &x, sizeof (bits));
+    return (bits & 0x7f800000U) != 0x7f800000U;
 }
 
 inline float clamp (float x, float lo, float hi) {
@@ -62,8 +69,11 @@ struct Quaternion {
     Vec3 euler () const;
 };
 
+void sin_cos (float a, float& s, float& c);
+
 inline Vec3 to_world (const Vec3& b, float yaw) {
-    float c = cosf (yaw), s = sinf (yaw);
+    float c, s;
+    sin_cos (yaw, s, c);
     return Vec3 (c * b.x - s * b.y, s * b.x + c * b.y, b.z);
 }
 

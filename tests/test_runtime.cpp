@@ -1,5 +1,6 @@
 #include "FlightCore.h"
 #include "Core/Flow.hpp"
+#include "Core/FlowGeometry.hpp"
 #include "PID.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,18 +18,57 @@ static void flow_quality() {
     s.motion=0x80;s.observation=0x7f;s.quality=69;s.shutter=0xff80;CHECK(!f.update(s));
     s.quality=70;CHECK(f.update(s));s.observation=0xbf;s.quality=84;s.shutter=0x025998;CHECK(!f.update(s));
     s.quality=85;CHECK(f.update(s));s.observation=0xff;CHECK(!f.update(s));
-    s.observation=0x3f;s.range_age=.101f;CHECK(!f.update(s));s.range_age=0;s.tilt_cos=.8f;CHECK(!f.update(s));
+    s.observation=0x3f;s.range_age=.101f;CHECK(!f.update(s));s.range_age=0;s.tilt_cos=.76f;CHECK(!f.update(s));
     s.tilt_cos=1;s.motion=1;CHECK(!f.update(s));
 }
+static void flow_trust() {
+    g9::FlowVelocity f;
+    g9::FlowSample s;
+    s.dx=s.dy=0;s.quality=100;s.observation=63;s.motion=0;s.shutter=100;
+    s.height=1;s.range_age=.04f;s.tilt_cos=cosf(40*g9::pi/180);s.dt=.008f;
+    CHECK(f.update(s));
+    float base=f.variance;
+    for(int i=1;i<16;++i) CHECK(f.update(s));
+    CHECK(f.variance<base*.26f);
+    s.tilt_cos=cosf(40.1f*g9::pi/180);CHECK(!f.update(s));
+    s.tilt_cos=1;CHECK(f.update(s)&&f.variance==base);
+    for(int i=0;i<20;++i) CHECK(f.update(s));
+    s.range_age=.09f;CHECK(f.update(s)&&f.variance==base);
+    s.range_age=.01f;s.height=.1f;CHECK(f.update(s));
+    base=f.variance;
+    for(int i=0;i<20;++i) CHECK(f.update(s)&&f.variance==base);
+}
+
+static void stop_without_fix() {
+    FC_Init();FC_SeedAttitude(0,0,1,0);
+    CHECK(FC_Range(.5f,0));
+    CHECK(FC_Flow(-1,0,100,63,128,100,.008f,0,0,0,8));
+    for(unsigned t=16;t<=240;t+=8) CHECK(FC_BoardPredict(0,0,1,t,1));
+    FC_Refresh(240);
+    float pos=FC_State.x,var=FC_State.position_variance;
+    CHECK(!FC_State.horizontal_valid&&FC_State.vx==0);
+    for(unsigned t=248;t<=2240;t+=8) CHECK(FC_BoardPredict(.01f,0,1,t,1));
+    FC_Refresh(2240);
+    CHECK(FC_State.x==pos&&FC_State.position_variance>var+.01f);
+    CHECK(FC_Range(.5f,2240));
+    // A new range cannot retroactively validate an expired exposure.
+    CHECK(!FC_Flow(0,0,100,63,0,100,.008f,0,0,0,2240));
+    CHECK(FC_BoardPredict(0,0,1,2248,1));
+    CHECK(FC_BoardPredict(0,0,1,2256,1));
+    CHECK(FC_Flow(0,0,100,63,0,100,.008f,0,0,0,2256));
+    FC_Refresh(2256);
+    CHECK(FC_State.horizontal_valid&&FC_State.position_variance>var+.01f);
+}
+
 static void flow_frame_invariance() {
     FC_Init();CHECK(FC_SetParameter(7,.001f));CHECK(FC_SetParameter(8,0));CHECK(FC_ApplyParameters());
     FC_SeedAttitude(0,0,1,0);CHECK(FC_Attitude(0,0,1,0,0,0,.004f));CHECK(FC_Range(.1f,0));
-    for(unsigned t=8;t<=80;t+=8){CHECK(FC_Flow(-20,0,100,63,128,100,.008f,0,0,t));FC_Refresh(t);}
+    for(unsigned t=8;t<=80;t+=8){CHECK(FC_Flow(-20,0,100,63,128,100,.008f,0,0,0,t));FC_Refresh(t);}
     float before=FC_State.vx;CHECK(before>.24f&&fabsf(FC_State.vy)<1.e-6f);
     // Identical world velocity, expressed after a 90-degree body heading change.
     // A coordinate change alone must not create lateral velocity or braking.
     FC_SeedAttitude(0,0,1,g9::pi*.5f);CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
-    CHECK(FC_Flow(0,20,100,63,128,100,.008f,0,0,88));FC_Refresh(88);
+    CHECK(FC_Flow(0,20,100,63,128,100,.008f,0,0,0,88));FC_Refresh(88);
     CHECK(FC_State.vx>=before-1.e-6f&&fabsf(FC_State.vy)<1.e-6f);
 }
 static void flow_rotating_basis() {
@@ -49,15 +89,70 @@ static void flow_rotating_basis() {
     CHECK(!filter.update(s,NAN));CHECK(!filter.primed);
     CHECK(filter.update(s,1.e30f));CHECK(filter.filtered.valid());
 }
+static void flow_model() {
+    using namespace g9;
+    FlowSample s;
+    s.quality=100; s.shutter=100; s.motion=128; s.observation=63;
+    s.height=1; s.range_age=0; s.tilt_cos=1; s.dt=.008f;
+    s.dx=-8; s.dy=-4; s.gyro=Vec3(0,0,.5f);
+    FlowVelocity f;
+    f.config.rad_count=.0001f;
+    // Pure spin, camera 10 cm ahead and 20 cm left of the reference.
+    Vec3 arm(.1f,-.2f,0);
+    CHECK(f.convert(s,arm)&&f.raw.norm()<1.e-6f);
+    float turn=f.variance;
+    s.dx-=16;
+    CHECK(f.convert(s,arm)&&fabsf(f.raw.x-.2f)<1.e-6f&&fabsf(f.raw.y)<1.e-6f);
+    s.gyro.z=0;
+    CHECK(f.convert(s)&&turn>f.variance+.0024f);
+    s.gyro.z=4.1f;
+    CHECK(!f.convert(s));
+
+    FlowStream stream;
+    FlowGeometryMean geom={1,0,1,0,0};
+    s.gyro.z=0; s.dx=-1; s.dy=0;
+    CHECK(stream.ingest(s,geom,8));
+    float step=stream.config.rad_count/s.dt;
+    CHECK(fabsf(stream.variance-(.04f*.04f+step*step/6))<1.e-7f);
+    float first=stream.variance;
+    for(unsigned t=16;t<=160;t+=8) CHECK(stream.ingest(s,geom,t));
+    CHECK(stream.variance<first*.25f);
+    stream.distrust(); s.dx=0;
+    CHECK(stream.ingest(s,geom,168)&&stream.filtered.x>0&&stream.variance<first);
+    CHECK(stream.ingest(s,geom,184)&&stream.filtered.x==0&&stream.variance==first);
+
+    for(int i=-32768;i<=32768;++i){
+        float a=i*(pi/16384),sn,cs;
+        sin_cos(a,sn,cs);
+        CHECK(fabs(sin(double(a))-sn)<4.e-7&&fabs(cos(double(a))-cs)<4.e-7);
+    }
+}
+
+static void gyro_pipeline() {
+    FC_Init();
+    for(unsigned t=0;t<=192;t+=2)CHECK(FC_GyroSample(t,.01f*t,0,-.02f*t));
+    FC_PrepGyro(199);
+    float x,y,z;
+    CHECK(FC_FlowGyro(199,32,&x,&y,&z)&&fabsf(x-1.35f)<1.e-5f);
+    CHECK(FC_FlowGyro(199,8,&x,&y,&z)&&fabsf(z+2.94f)<1.e-5f);
+    FC_NavDiagnostics_t d;FC_NavigationDiagnostics(199,&d);CHECK(d.prepared==1);
+    FC_PrepGyro(207);FC_FlowGap();
+    CHECK(FC_FlowGyro(207,8,&x,&y,&z)&&fabsf(z+3.10f)<1.e-5f);
+    FC_NavigationDiagnostics(207,&d);CHECK(d.missing==1&&d.prepared==1);
+    FC_PrepGyro(215);FC_ResetEstimator();
+    CHECK(!FC_FlowGyro(215,8,&x,&y,&z));
+}
+
 int main() {
-    flow_quality();flow_frame_invariance();flow_rotating_basis();
+    flow_model();gyro_pipeline();
+    flow_trust();stop_without_fix();flow_quality();flow_frame_invariance();flow_rotating_basis();
     FC_Init();FC_SeedAttitude(0,0,1,0);
     CHECK(!FC_StartMission(0,0));
     for(unsigned ms=8;ms<=2000;ms+=8) {
         CHECK(FC_Attitude(0,0,1,0,0,0,.004f));CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
         CHECK(FC_Predict(0,0,1,.008f));
         if(ms%40==0)CHECK(FC_Range(.477f,ms));
-        if(ms>40)CHECK(FC_Flow(0,0,100,0x3f,0,100,.008f,0,0,ms));
+        if(ms>40)CHECK(FC_Flow(0,0,100,0x3f,0,100,.008f,0,0,0,ms));
         if(ms%32==0)CHECK(FC_Barometer(0,ms));
         FC_Refresh(ms);
     }

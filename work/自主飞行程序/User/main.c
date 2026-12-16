@@ -28,6 +28,7 @@
 #include "Telemetry.h"
 #include "StatusDisplay.h"
 #include "Zero.h"
+#include "Bridge.h"
 #ifndef G9_ENABLE_LEGACY_MENU
 #define G9_ENABLE_LEGACY_MENU 0
 #endif
@@ -67,15 +68,11 @@ float ax, ay, az, gx, gy, gz;		//加速度计陀螺仪处理后的数据，坐�
 float Roll, Pitch, Yaw;				//姿态解算后的欧拉角
 
 /*定高和定点相关数据*/
-uint8_t BaroFlag;					//气压计初始化标志位，置1后，将当前海拔高度设置为零偏，即认为当前相对高度为0
-float BaroPress, BaroTemp;			//气压计原始数据
-float BaroAlt;						//气压计海拔高度，单位：m
-float BaroAltOffset = -1000.0f;		//气压计海拔高度零偏，单位：m
-float BaroHeight;					//气压计相对高度，单位：cm
+static float BaroRelM;              // 相对开机时的气压高度，单位：m
 
 float LaserHeight;					//激光测距得到的高度，单位：cm
 
-float Height;						//高度，定高模式时等于BaroHeight，定点模式时等于LaserHeight，单位：cm
+float Height;						//高度，单位：cm
 
 uint8_t RedefineHeightFlag;			//重定高度标志位，用于定高模式和定点模式切换时高度的平滑过渡
 
@@ -161,11 +158,16 @@ static FL_ExternalJob_t ExternalJob;
 static volatile uint8_t ExternalPending,ExternalReplyPending,ExternalReplySource;
 static volatile uint8_t LinkPending,ReplyPending,ReplySource,SaveResultPending,SaveResultCode,SaveNeedsResult;
 static volatile uint16_t SaveSequence;
+static volatile uint32_t StreamDrops;
 static uint32_t LinkDrops,RadioReceived,RadioSent,RadioErrors,RateMs,AngleMs,VelocityMs;
 static uint8_t MagAccepted;
 static PID_t *Controllers[9]={&RollRatePID,&PitchRatePID,&YawRatePID,&RollPID,&PitchPID,&YawPID,&ForwardRatePID,&RightRatePID,&HeightRatePID};
 static const float FlowUnitToMps=0.00266493f;
-static uint8_t finite_value(float x) { return x==x && x>=-3.402823466e38f && x<=3.402823466e38f; }
+static uint8_t finite_value(float x) {
+    uint32_t bits;
+    memcpy(&bits,&x,sizeof(bits));
+    return (bits&0x7f800000U)!=0x7f800000U;
+}
 static uint32_t lock_irq(void) {
     uint32_t mask=__get_PRIMASK();
     __disable_irq();
@@ -316,7 +318,14 @@ static void targets(uint32_t now) {
 static int16_t pwm_limit(float v) {
     if(!finite_value(v)||v<0)return 0;if(v>100)return 100;return (int16_t)v;
 }
-static void rate_control(void) {
+/* Keep the four large IRQ stages out of the handler's shared register
+ * allocation. AC6 -Oz otherwise spills their locals across unrelated phases. */
+#if defined(__ARMCOMPILER_VERSION)
+#define IRQ_STAGE __attribute__((noinline))
+#else
+#define IRQ_STAGE
+#endif
+static IRQ_STAGE void rate_control(void) {
 #if G9_BENCH_CAPTURE
     motors_off();return;
 #endif
@@ -333,9 +342,74 @@ static void rate_control(void) {
     G9_PID_Track(&PitchRatePID,(PWM1+PWM2-PWM3-PWM4)*.25f-PitchPID.Target*.1f,.002f);
     G9_PID_Track(&YawRatePID,(PWM1-PWM2-PWM3+PWM4)*.25f,.002f);
 }
-static void attitude_control(void) {
-    if(!AttitudeSeeded) return;
-    if(!FC_Attitude(ax,ay,az,gx*DEG_TO_RAD,gy*DEG_TO_RAD,gz*DEG_TO_RAD,.004f)) { stop_flight();return; }
+/* One 4 ms window for attitude and one 8 ms window for navigation.
+ * Samples are calibrated, in g and rad/s. Never count a failed read twice. */
+typedef struct {
+    float sum[6];
+    uint8_t count;
+} ImuWin;
+
+static ImuWin AttWin, NavWin;
+
+/* Learn residual roll/pitch rate only while resting on the floor.
+ * Use the same corrected rate for attitude, control and optical compensation.
+ * A slow turn on the floor is indistinguishable from yaw bias: leave Z alone. */
+static IRQ_STAGE void rest_gyro(float v[6], uint32_t now) {
+    static ZeroWindow win;
+    static float sum[2], bias[2];
+    if(!AttitudeSeeded) {
+        win.count=0;
+        bias[0]=bias[1]=0;
+    }
+
+    if(RunState==STATE_STOP && ZeroMode!=ZeroSample && ZeroMode!=ZeroWrite &&
+       (Sensors.sample_seen&2U) && now-Sensors.range_ms<=100U && Sensors.range_m<.08f &&
+       fabsf(v[3])<1.5f*DEG_TO_RAD && fabsf(v[4])<1.5f*DEG_TO_RAD &&
+       fabsf(v[5])<1.5f*DEG_TO_RAD) {
+        int16_t raw[6]={AX,AY,AZ,GX,GY,GZ};
+        if(!win.count) {
+            memset(&win,0,sizeof(win));
+            sum[0]=sum[1]=0;
+        }
+
+        uint8_t step=zero_push(&win,raw,now);
+        sum[0]+=v[3];
+        sum[1]+=v[4];
+
+        /* Slow tilting also passes the rate check. Limit the change in
+         * horizontal gravity to 32/2048 g (about 0.9 degrees near level). */
+        if(step==ZeroWrite && win.hi[0]-win.lo[0]<=32 && win.hi[1]-win.lo[1]<=32) {
+            bias[0]=sum[0]/ZeroCount;
+            bias[1]=sum[1]/ZeroCount;
+        }
+        if(step!=ZeroSample) win.count=0;
+    } else win.count=0;
+
+    v[3]-=bias[0];
+    v[4]-=bias[1];
+}
+
+static void imu_add(ImuWin *win, const float *v, unsigned axes) {
+    for(unsigned i=0;i<axes;++i)
+        win->sum[i]=win->count ? win->sum[i]+v[i] : v[i];
+    ++win->count;
+}
+
+static uint8_t imu_mean(ImuWin *win, float *v, unsigned axes) {
+    if(!win->count) return 0;
+    float scale=1.0f/win->count;
+    for(unsigned i=0;i<axes;++i) v[i]=win->sum[i]*scale;
+    win->count=0;
+    return 1;
+}
+
+static IRQ_STAGE void attitude_control(void) {
+    float v[6];
+    if(!AttitudeSeeded || !imu_mean(&AttWin,v,6)) return;
+    if(!FC_Attitude(v[0],v[1],v[2],v[3],v[4],v[5],.004f)) {
+        stop_flight();
+        return;
+    }
     Roll=FC_State.roll*RAD_TO_DEG;Pitch=FC_State.pitch*RAD_TO_DEG;Yaw=FC_State.yaw*RAD_TO_DEG;
     if(fabsf(Roll)>70 || fabsf(Pitch)>70) { stop_flight();return; }
     if(RunState!=STATE_RUNNING) return;
@@ -389,7 +463,7 @@ static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t payload[18],uint8_
     static Telemetry_t t;
     t.core=FC_State;t.now=FlightMillis;t.imu_ms=Sensors.imu_ms;t.attitude_ms=AngleMs;
     if(group==52 || group==35 || group==36)return Telemetry_Pack(group,&t,payload,length,sample_ms);
-    if(group==51)FC_NavigationDiagnostics(t.now,&t.navigation);
+    if(group==51 || group==58)FC_NavigationDiagnostics(t.now,&t.navigation);
     t.mag_ms=Sensors.mag_ms;t.baro_ms=Sensors.baro_ms;t.flow_ms=Sensors.flow_ms;t.rate_ms=RateMs;t.velocity_ms=VelocityMs;
     t.sensor_ready=(Sensors.imu_ready?1U:0U)|(Sensors.range_ready?2U:0U)|(Sensors.flow_ready?4U:0U)|(Sensors.baro_ready?8U:0U)|(Sensors.mag_ready?16U:0U);
     t.sensor_seen=Sensors.sample_seen;t.sensor_ms[0]=Sensors.imu_ms;t.sensor_ms[1]=Sensors.range_ms;
@@ -407,10 +481,10 @@ static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t payload[18],uint8_
     for(unsigned i=0;i<8;++i)t.phase_cycles[i]=Perf.phase_max_cycles[i];
     t.battery=BatteryVoltage;t.irq_cycles=Perf.last_cycles;t.irq_max_cycles=Perf.max_cycles;t.overruns=Perf.overruns;t.bus_errors=Sensors.bus_errors;
     t.rx_packets=RadioReceived;t.tx_packets=RadioSent;t.radio_errors=RadioErrors;t.serial_errors=Serial_Errors+Serial_TxErrors;
-    t.queue_drops=LinkDrops;t.serial_drops=Serial_RxDropped;t.revision=FC_ConfigurationRevision();t.shutter=Sensors.shutter;
+    t.queue_drops=LinkDrops+StreamDrops;t.serial_drops=Serial_RxDropped;t.revision=FC_ConfigurationRevision();t.shutter=Sensors.shutter;
     t.flags=(FC_State.horizontal_valid?1U:0U)|(FC_State.vertical_valid?2U:0U)|(FC_Parameter(11)!=0?4U:0U)|
         (FC_Parameter(19)!=0?8U:0U)|(FC_Parameter(20)!=0?16U:0U)|(FC_State.range_age_ms<=120?32U:0U)|
-        (MagAccepted?64U:0U)|(FC_State.mission_active?256U:0U)|(AttitudeSeeded?512U:0U);
+        (MagAccepted?64U:0U)|(FC_State.mission_active?256U:0U)|(AttitudeSeeded?512U:0U)|((uint16_t)PAA3905_InitFault()<<12);
     t.imu[0]=Sensors.ax;t.imu[1]=Sensors.ay;t.imu[2]=Sensors.az;t.imu[3]=Sensors.gx;t.imu[4]=Sensors.gy;t.imu[5]=Sensors.gz;
     t.mag[0]=Sensors.mx;t.mag[1]=Sensors.my;t.mag[2]=Sensors.mz;
     t.pwm[0]=PWM1;t.pwm[1]=PWM2;t.pwm[2]=PWM3;t.pwm[3]=PWM4;t.throttle=HeightRatePID.Out;
@@ -426,7 +500,7 @@ static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t payload[18],uint8_
         t.velocities[i*3]=velocity->Target*unit;t.velocities[i*3+1]=velocity->Actual*unit;t.velocities[i*3+2]=velocity->Out;
     }
     t.squal=Sensors.quality;t.observation=Sensors.observation;t.motion=Sensors.motion;t.dx=Sensors.dx;t.dy=Sensors.dy;
-    t.pressure=Sensors.pressure;t.temperature=Sensors.temperature;t.baro_height=BaroHeight*.01f;t.range=Sensors.range_m;
+    t.pressure=Sensors.pressure;t.temperature=Sensors.temperature;t.baro_height=BaroRelM;t.range=Sensors.range_m;
     return Telemetry_Pack(group,&t,payload,length,sample_ms);
 }
 static void receive_link(const uint8_t packet[32],uint8_t source) {
@@ -437,14 +511,7 @@ static void receive_link(const uint8_t packet[32],uint8_t source) {
     else {memcpy(LinkRequest,packet,32);LinkPending=source;}
     unlock_irq(mask);
 }
-/* Pipe 1 uses a team-specific wire version and CRC mask. UART stays v1.
- * Translate only at the radio boundary, never mutate cached replies. */
-static void group_frame(uint8_t *p) {
-    p[1] ^= 0xc0;
-    p[30] ^= 0x3a;
-    p[31] ^= 0x11;
-}
-
+/* Only pipe 1 crosses the USB bridge. Keep cached replies in v1 format. */
 static void link_foreground(uint32_t now) {
     uint8_t tx=NRF24L01_SendPoll(now),byte,packet[32];
     if(tx==1)++RadioSent;else if(tx)++RadioErrors;
@@ -455,7 +522,7 @@ static void link_foreground(uint32_t now) {
         else if(!NRF24L01_IsBusy()) {
             memcpy(NRF24L01_TxAddress,source==3?NRF24L01_PcAddress:NRF24L01_RxAddress,5);
             memcpy(NRF24L01_TxPacket,reply,32);
-            if(source==3)group_frame(NRF24L01_TxPacket);
+            if(source==3)bridge_pack(NRF24L01_TxPacket);
             if(NRF24L01_SendStart(now))sent=1;
         }
         if(sent){if(normal)ReplyPending=0;else ExternalReplyPending=0;}
@@ -479,8 +546,11 @@ static void link_tick(uint32_t now) {
 }
 static void stream_foreground(uint32_t now){
     if(LinkPending||ReplyPending||ExternalReplyPending||MaintenanceBusy||Store_Busy)return;
+    /* Leave the pending sample in its slot during a reply or RC receive window. */
+    uint32_t age=now-LastRcReceivedMs;
+    uint8_t busy=NRF24L01_IsBusy() || (RcRxSeen && age>=96 && age<=101);
     uint32_t mask=lock_irq();
-    uint8_t source=FL_StreamTake();
+    uint8_t source=FL_StreamTake(busy);
     unlock_irq(mask);
     if(!source)return;
     uint8_t packet[32];
@@ -488,12 +558,9 @@ static void stream_foreground(uint32_t now){
     if(source==1){
         if(!Serial_TryWrite(packet,32))++LinkDrops;
     }else{
-        /* Respect the RC reply and keep the receiver open around its next 100 ms slot. */
-        uint32_t age=now-LastRcReceivedMs;
-        if(NRF24L01_IsBusy() || (RcRxSeen && age>=96 && age<=101)){++LinkDrops;return;}
         memcpy(NRF24L01_TxAddress,NRF24L01_PcAddress,5);
         memcpy(NRF24L01_TxPacket,packet,32);
-        group_frame(NRF24L01_TxPacket);
+        bridge_pack(NRF24L01_TxPacket);
         if(!NRF24L01_SendStart(now))++LinkDrops;
     }
 }
@@ -530,10 +597,80 @@ static __attribute__((noinline)) void flight_initialize(void) {
     if(!finite_value(PitchTrim)||fabsf(PitchTrim)>10)PitchTrim=0;
     BatteryVoltage=AD_GetBatteryVoltage();Timer_Init();
 }
+/* VL53 uses PB10/11 exclusively. A full read can exceed one 1 ms tick.
+ * Let TIM1 preempt the bus, and publish only complete, timestamped results. */
+static volatile uint8_t range_due, range_result;
+static uint8_t range_status;
+static uint16_t range_mm;
+static uint32_t range_stamp;
+
+static void range_foreground(void) {
+    if(!range_due || range_result) return;
+    range_due=0;
+    uint32_t stamp=FlightMillis;
+    uint16_t mm=0;
+    uint8_t status=0;
+    uint8_t result=SensorHub_Range(stamp,&mm,&status);
+    if(!result) return;
+    uint32_t mask=lock_irq();
+    range_stamp=stamp;
+    range_mm=mm;
+    range_status=status;
+    range_result=result;
+    unlock_irq(mask);
+}
+
+enum { BaroReadMs=32, BaroFuseMs=96 };
+
+static IRQ_STAGE void baro_tick(uint32_t now) {
+    static uint32_t fuse_ms;
+    static float ref_pa, m_per_pa;
+
+    LastBaroMs=now;
+    if(!SensorHub_Baro(now)) return;
+
+    /* Linearize at the first valid pressure for short indoor height changes. */
+    if(!ref_pa) {
+        ref_pa=Sensors.pressure;
+        m_per_pa=(44330.0f/5.255f)/ref_pa;
+        fuse_ms=now-BaroFuseMs;
+    }
+    BaroRelM=(ref_pa-Sensors.pressure)*m_per_pa;
+
+    /* Keep full-rate telemetry; adjacent pressure samples share slow drift. */
+    if((uint32_t)(now-fuse_ms)<BaroFuseMs) return;
+    fuse_ms=now;
+    FC_Barometer(BaroRelM,now);
+}
+
+static void range_tick(uint32_t now) {
+    static uint16_t prev_mm;
+    if(range_result==RangeFault || range_result==RangeInvalid || RunState!=STATE_STOP) prev_mm=0;
+    if(range_result==RangeFault) ++Sensors.bus_errors;
+    else if(range_result) {
+        Sensors.range_status=range_status;
+        if(range_result==RangeInvalid) ++Sensors.range_invalid;
+        else if(now-range_stamp<=16U) {
+            /* Re-anchor barometric drift only after two consistent returns. */
+            uint8_t stable=prev_mm && range_stamp-Sensors.range_ms<=100U &&
+                           abs((int)prev_mm-range_mm)<=30;
+            prev_mm=RunState==STATE_STOP && range_mm>=40 && range_mm<=4000 ? range_mm : 0;
+            Sensors.range_m=range_mm*.001f;
+            Sensors.range_ms=range_stamp;
+            Sensors.sample_seen|=2U;
+            LaserHeight=Sensors.range_m*100;
+            if(range_mm) FC_BoardRange(Sensors.range_m,range_stamp,stable && prev_mm);
+            else ++Sensors.range_invalid;
+        }
+    }
+    range_result=0;
+    range_due=1;
+}
+
 static void flight_foreground(void) {
     Perf_StackPoll();
 #if G9_BENCH_CAPTURE
-    Capture_Foreground();return;
+    Capture_Foreground();range_foreground();return;
 #endif
     static uint32_t display_ms,battery_ms;
     static uint8_t display_slice=64;
@@ -550,8 +687,7 @@ static void flight_foreground(void) {
             int8_t lh=(int8_t)NRF24L01_RxPacket[1],lv=(int8_t)NRF24L01_RxPacket[2];
             int8_t rh=(int8_t)NRF24L01_RxPacket[3],rv=(int8_t)NRF24L01_RxPacket[4];
             uint8_t key=NRF24L01_RxPacket[5];
-            if(id==0x90 && NRF24L01_RxPipe==1 && NRF24L01_RxPacket[1]==0xc1) {
-                group_frame(NRF24L01_RxPacket);
+            if(NRF24L01_RxPipe==1 && bridge_unpack(NRF24L01_RxPacket)) {
                 receive_link(NRF24L01_RxPacket,3);
             }
             if(NRF24L01_RxPipe==0 && (id==0x10||id==0x11) && abs(lh)<=100&&abs(lv)<=100&&abs(rh)<=100&&abs(rv)<=100&&(key<=8 || (key==G9_RC_ZERO && NRF24L01_RxPacket[6]))) {
@@ -579,6 +715,7 @@ static void flight_foreground(void) {
         }
         navigation_foreground();
         stream_foreground(FlightMillis);
+        range_foreground();
         if(SavePending && RunState==STATE_STOP) {
             uint32_t mask=lock_irq();
             if(RunState==STATE_STOP && SavePending)MaintenanceBusy=1;
@@ -681,10 +818,18 @@ void TIM1_UP_IRQHandler(void) {
             float v[6];
             v[0]=-(float)((int32_t)AY-(acc_cal?0:AYOffset))/2048;v[1]=-(float)((int32_t)AX-(acc_cal?0:AXOffset))/2048;v[2]=(float)((int32_t)AZ-(acc_cal?0:AZOffset))/2048;
             v[3]=(float)((int32_t)GY-(gyro_cal?0:GYOffset))/16*DEG_TO_RAD;v[4]=(float)((int32_t)GX-(gyro_cal?0:GXOffset))/16*DEG_TO_RAD;v[5]=-(float)((int32_t)GZ-(gyro_cal?0:GZOffset))/16*DEG_TO_RAD;
-            FC_CalibrateImu(v);ax=v[0];ay=v[1];az=v[2];gx=v[3]*RAD_TO_DEG;gy=v[4]*RAD_TO_DEG;gz=v[5]*RAD_TO_DEG;
-            FC_GyroSample(Sensors.imu_ms,v[3],v[4]);
+            FC_CalibrateImu(v);
+            rest_gyro(v,now);
+            ax=v[0];ay=v[1];az=v[2];gx=v[3]*RAD_TO_DEG;gy=v[4]*RAD_TO_DEG;gz=v[5]*RAD_TO_DEG;
+            FC_GyroSample(Sensors.imu_ms,v[3],v[4],v[5]);
             if(!AttitudeSeeded && ax*ax+ay*ay+az*az>.5f && ax*ax+ay*ay+az*az<1.5f) {
-                FC_SeedAttitude(ax,ay,az,0);AttitudeSeeded=1;
+                AttWin.count=NavWin.count=0;
+                FC_SeedAttitude(ax,ay,az,0);
+                AttitudeSeeded=1;
+            }
+            if(AttitudeSeeded) {
+                imu_add(&AttWin,v,6);
+                imu_add(&NavWin,v,3);
             }
         }
         if(!Sensors.imu_ready || (uint32_t)(now-Sensors.imu_ms)>20U) stop_flight();
@@ -705,37 +850,41 @@ void TIM1_UP_IRQHandler(void) {
         }
 #endif
     }
-    if((phase&3U)==1) {AngleMs=now;attitude_control();}
-    if(phase==4 && !(FC_NavigationActive() && LinkPending && LinkRequest[2]==9))link_tick(now);
+    if((phase&3U)==1 && AttWin.count) {AngleMs=now;attitude_control();}
+    if(phase==1)FC_PrepGyro(now+6U);
+    if(phase==5 && !(FC_NavigationActive() && LinkPending && LinkRequest[2]==9))link_tick(now);
     if(phase==3) {
-        if(SensorHub_Range(now)) { LaserHeight=Sensors.range_m*100;FC_Range(Sensors.range_m,now); }
-        if((uint32_t)(now-LastBaroMs)>=32U) {
-            LastBaroMs=now;
-            if(SensorHub_Baro(now)) {
-                BaroPress=Sensors.pressure;BaroTemp=Sensors.temperature;
-                BaroAlt=44330*(1-powf(BaroPress/101325,1/5.255f));
-                if(BaroAltOffset<-999)BaroAltOffset=BaroAlt;
-                BaroHeight=(BaroAlt-BaroAltOffset)*100;FC_Barometer(BaroHeight*.01f,now);
-            }
+        range_tick(now);
+        if((uint32_t)(now-LastBaroMs)>=BaroReadMs) {
+            baro_tick(now);
+        } else if((uint32_t)(now-LastMagMs)>=40U) {
+            float dt=(now-LastMagMs)*.001f;
+            LastMagMs=now;
+            if(SensorHub_Mag(now)) MagAccepted=FC_MagneticRaw(Sensors.mx,Sensors.my,Sensors.mz,dt);
         }
         FC_Refresh(now);Height=FC_State.height*100;DownPos=Height;DownVel=FC_State.climb*100;
         targets(now); /* Apply newly refreshed validity before the vertical PID. */
         if(RunState==STATE_RUNNING && FlyMode!=MODE_STAB && FC_State.vertical_valid) {
-            HeightRatePID.Actual=DownVel;PID_Update(&HeightRatePID,.008f);
+            HeightRatePID.Actual=DownVel;
+            PID_UpdateVel(&HeightRatePID);
             Throttle=(int16_t)HeightRatePID.Out;
         }
     }
     if(phase==7) {
         uint8_t gyroFresh=AttitudeSeeded&&Sensors.imu_ready&&(uint32_t)(now-Sensors.imu_ms)<=20U;
         VelocityMs=now;
-        if(gyroFresh) FC_PredictAt(ax,ay,az,now);
-        /* External acquisition may be newer than phase4's navigation state.
+        float acc[3];
+        if(imu_mean(&NavWin,acc,3) && gyroFresh)
+            FC_BoardPredict(acc[0],acc[1],acc[2],now,RunState==STATE_STOP);
+        /* External acquisition may be newer than the last navigation state.
          * Process after prediction, before optical input; never retimestamp it. */
         if(FC_NavigationActive() && LinkPending && LinkRequest[2]==9)link_tick(now);
         if(SensorHub_Flow(now)) {
-            float dt=(float)Sensors.flow_interval_ms*.001f,mean_x,mean_y;
+            float dt=(float)Sensors.flow_interval_ms*.001f,rate[3];
             DeltaX=Sensors.dx;DeltaY=Sensors.dy;FlowSqual=Sensors.quality;
-            if(gyroFresh&&FC_FlowGyro(Sensors.flow_ms,Sensors.flow_interval_ms,&mean_x,&mean_y))FC_Flow(DeltaX,DeltaY,FlowSqual,Sensors.observation,Sensors.motion,Sensors.shutter,dt,mean_x,mean_y,Sensors.flow_ms);
+            if(gyroFresh && FC_FlowGyro(Sensors.flow_ms,Sensors.flow_interval_ms,rate,rate+1,rate+2))
+                FC_Flow(DeltaX,DeltaY,FlowSqual,Sensors.observation,Sensors.motion,
+                        Sensors.shutter,dt,rate[0],rate[1],rate[2],Sensors.flow_ms);
             else FC_FlowGap();
         } else FC_FlowGap();
         if(!FC_NavigationSubmit(now)&&RunState!=STATE_STOP)stop_flight();
@@ -748,14 +897,14 @@ void TIM1_UP_IRQHandler(void) {
         targets(now);
         if(RunState==STATE_RUNNING && FlyMode==MODE_POS && FC_State.horizontal_valid) {
             ForwardRatePID.Actual=ForwardVel;RightRatePID.Actual=RightVel;
-            PID_Update(&ForwardRatePID,.008f);PID_Update(&RightRatePID,.008f);
+            PID_UpdateVel(&ForwardRatePID);
+            PID_UpdateVel(&RightRatePID);
             PitchPID.Target=-ForwardRatePID.Out;RollPID.Target=RightRatePID.Out;
         }
         if(RunState==STATE_RUNNING && HeightRatePID.Target<0 && FC_State.vertical_valid && Height<6 && fabsf(DownVel)<8) {
             if(++landing_count>=63)stop_flight();
         } else landing_count=0;
     }
-    if(phase==2 && (uint32_t)(now-LastMagMs)>=40U) { LastMagMs=now;if(SensorHub_Mag(now))MagAccepted=FC_MagneticRaw(Sensors.mx,Sensors.my,Sensors.mz,.04f); }
     if((uint32_t)(now-Sensors.mag_ms)>120U)MagAccepted=0;
     TimerCount=(uint16_t)(Perf.last_cycles/72U);TimerCountMax=(uint16_t)(Perf.max_cycles/72U);
     #if G9_BENCH_CAPTURE
@@ -763,7 +912,8 @@ void TIM1_UP_IRQHandler(void) {
     if((phase&1U)==0)Capture_Push(now);
     #endif
     #if !G9_BENCH_CAPTURE
-    FL_StreamTick(now);
+    /* The fastest stream period is 4 ms. Pack on the two attitude ticks. */
+    if((phase&3U)==1)StreamDrops+=FL_StreamTick(now);
     #endif
     Perf_End(started,phase);
     if(RunState==STATE_RUNNING && Perf.last_cycles>=72000U) {

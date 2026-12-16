@@ -186,7 +186,8 @@ static void serial_test(void) {
 }
 static void radio_test(void) {
     unsigned i,old_flush;
-    NRF24L01_Init();assert(regs[0][0]==0x0b&&ce&&regs[2][0]==3&&regs[0x11][0]==32&&regs[0x12][0]==32);
+    NRF24L01_Init();assert(regs[0][0]==0x0f&&ce&&regs[2][0]==3&&regs[0x11][0]==32&&regs[0x12][0]==32);
+    assert(regs[5][0]==G9_RF_CH && regs[6][0]==0x0f);
     assert(!memcmp(regs[0xa],NRF24L01_RxAddress,5)&&!memcmp(regs[0xb],NRF24L01_PcAddress,5));
     rx_count=3;rx_pipe[0]=0;rx_pipe[1]=1;rx_pipe[2]=0;
     for(i=0;i<3;++i)memset(rx_fifo[i],(int)(i+1),32);
@@ -197,7 +198,7 @@ static void radio_test(void) {
     assert(NRF24L01_SendStart(0xfffffffeU)&&NRF24L01_IsBusy());assert(!NRF24L01_SendStart(0)&&!NRF24L01_Receive());
     assert(!memcmp(tx_payload,NRF24L01_TxPacket,32)&&!memcmp(regs[0xa],NRF24L01_PcAddress,5));
     assert(!NRF24L01_SendPoll(1));assert(NRF24L01_SendPoll(2)==4);
-    assert(!NRF24L01_IsBusy()&&ce&&regs[0][0]==0x0b&&!memcmp(regs[0xa],NRF24L01_RxAddress,5));
+    assert(!NRF24L01_IsBusy()&&ce&&regs[0][0]==0x0f&&!memcmp(regs[0xa],NRF24L01_RxAddress,5));
     for(i=1;i<=3;++i) {
         assert(NRF24L01_SendStart(10));regs[7][0]=(uint8_t)(i==1?0x20:i==2?0x10:0x30);
         assert(NRF24L01_SendPoll(11)==i);assert(!NRF24L01_IsBusy()&&rx_flushes==old_flush);
@@ -205,7 +206,7 @@ static void radio_test(void) {
     assert(NRF24L01_SendStart(20));NRF24L01_Init();assert(!NRF24L01_IsBusy());
     assert(NRF24L01_SendStart(21));radio_missing=1;assert(NRF24L01_SendPoll(22)==3);radio_missing=0;
     assert(NRF24L01_SendStart(23));regs[7][0]=0x20;assert(NRF24L01_SendPoll(24)==1);
-    regs[0][0]=0;assert(NRF24L01_Receive()==3);assert(regs[0][0]==0x0b&&ce);
+    regs[0][0]=0;assert(NRF24L01_Receive()==3);assert(regs[0][0]==0x0f&&ce);
 }
 static void bus_setup(unsigned fail) {
     stub_a.IDR=GPIO_Pin_11;stub_b.IDR=GPIO_Pin_10;

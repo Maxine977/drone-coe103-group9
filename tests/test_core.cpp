@@ -144,7 +144,43 @@ static void missionFaults() {
     in.valid_z=false;m.update(in,.008f);CHECK(m.reason==VerticalLost);CHECK(m.control.body_cmd.norm()==0);
     MissionPlan bad;bad.count=17;CHECK(!bad.valid());bad=MissionPlan();bad.waypoint[1]=bad.waypoint[0];CHECK(!bad.valid());
 }
+static void tilt_memory() {
+    Attitude a;
+    // A residual of -0.55 deg/s along gravity must not turn into yaw.
+    a.corr = Vec3(0,0,-.0096f);
+    for (int i=0;i<1000;++i) CHECK(a.update(Vec3(0,0,1),Vec3(0,0,.0005f),.004f));
+    CHECK(fabsf(a.q.euler().z-.002f)<.00001f);
+
+    // Learn a small tilt error, then lose gravity through a full roll.
+    a.reset(Vec3(0,0,1));
+    for (int i=0;i<125;++i) CHECK(a.update(Vec3(0,.05f,.999f),Vec3(),.004f));
+    float prev=a.corr.norm();
+    CHECK(prev>.001f);
+    for (int i=0;i<1500;++i) CHECK(a.update(Vec3(),Vec3(i<500?pi:0,0,0),.004f));
+    CHECK(a.corr.norm()<.051f*prev);
+    for (int i=0;i<4000;++i) CHECK(a.update(Vec3(0,0,1),Vec3(),.004f));
+    CHECK(fabsf(a.q.euler().x)<.001f);
+}
+
+static void test_baro_weight() {
+    g9::Navigation nav;
+    CHECK(nav.barometer(0,32));
+    CHECK(nav.barometer(.8f,128));
+    CHECK(nav.height.position>0 && nav.height.position<.03f);
+    CHECK(nav.range(.34f,1,160,g9::RangeVar,true));
+    CHECK(nav.barometer(1.12f,224));
+    CHECK(fabsf(nav.height.position-.34f)<.0002f);
+    CHECK(!nav.valid_z(425));
+    nav.reset();
+    CHECK(nav.range(.18f,.8f,10)); // 14.4 cm vertically: a slant is not clearance
+    CHECK(nav.flow_alt(.25f)==0);
+    CHECK(nav.range(.20f,.8f,50));
+    CHECK(nav.flow_alt(.16f)==.16f);
+}
+
 int main() {
+    tilt_memory();
+    test_baro_weight();
     reference();controls();estimation();missionFlight(0,false);missionFlight(pi/2,false);missionFlight(-pi*.7f,true);missionFaults();
     printf("PASS %u checks. Static object sizes: Attitude=%lu Navigation=%lu Mission=%lu bytes (host ABI).\n",checks,
         (unsigned long)sizeof(Attitude),(unsigned long)sizeof(Navigation),(unsigned long)sizeof(Mission));return 0;

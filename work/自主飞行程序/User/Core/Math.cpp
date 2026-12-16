@@ -1,6 +1,26 @@
 #include "Math.hpp"
 
 namespace g9 {
+// Reduce both functions together. Flight angles are already in [-pi, pi].
+// On [0, pi/4] the first omitted terms are below 3e-9 and 3e-8.
+void sin_cos (float a, float& s, float& c) {
+    if (fabsf (a) > pi) a = fmodf (a, 2 * pi);
+    if (a > pi) a -= 2 * pi;
+    if (a < -pi) a += 2 * pi;
+    float x = fabsf (a);
+    bool neg = x > pi / 2;
+    if (neg) x = pi - x;
+    bool swap = x > pi / 4;
+    if (swap) x = pi / 2 - x;
+    float z = x * x;
+    float sn = x * (1 + z * (-1.f/6 + z * (1.f/120 + z * (-1.f/5040 + z * (1.f/362880)))));
+    float cs = 1 + z * (-.5f + z * (1.f/24 + z * (-1.f/720 + z * (1.f/40320))));
+    s = swap ? cs : sn;
+    c = swap ? sn : cs;
+    if (a < 0) s = -s;
+    if (neg) c = -c;
+}
+
 bool Quaternion::normalize () {
     float n = sqrtf (w * w + x * x + y * y + z * z);
     if (!finite (n) || n < 1.0e-6f) {
@@ -22,8 +42,10 @@ void Quaternion::seed (const Vec3& down, float yaw) {
     }
     float roll = atan2f (down.y, down.z);
     float pitch = atan2f (-down.x, sqrtf (down.y * down.y + down.z * down.z));
-    float cr = cosf (roll / 2), sr = sinf (roll / 2), cp = cosf (pitch / 2), sp = sinf (pitch / 2);
-    float cy = cosf (yaw / 2), sy = sinf (yaw / 2);
+    float cr, sr, cp, sp, cy, sy;
+    sin_cos (roll / 2, sr, cr);
+    sin_cos (pitch / 2, sp, cp);
+    sin_cos (yaw / 2, sy, cy);
     w = cy * cp * cr + sy * sp * sr;
     x = cy * cp * sr - sy * sp * cr;
     y = cy * sp * cr + sy * cp * sr;

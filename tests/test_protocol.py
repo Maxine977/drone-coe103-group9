@@ -37,6 +37,46 @@ class ProtocolTests(unittest.TestCase):
         counter.write(a)
         port.serial.write.assert_called_once_with(b)
 
+    def test_usb_v2(self):
+        from groundstation.protocol import USB_V2, wire_frame
+        from groundstation.transport import SerialTransport
+        from unittest.mock import Mock
+        exe = ROOT / 'build/host' / ('test_protocol.exe' if sys.platform == 'win32' else 'test_protocol')
+        air = bytes.fromhex(subprocess.check_output([str(exe), '--usb'], text=True))
+        q = Frame(REQUEST, COMMAND, 0xfffe, 0x12345678, 0xbeef, b'\x02\xab\xcd')
+        port = SerialTransport.__new__(SerialTransport)
+        port.radio = USB_V2
+        port.serial = Mock()
+        port.serial.write.return_value = 31
+        port.write(q.encode())
+        port.serial.write.assert_called_once_with(air[1:])
+        self.assertEqual(air[:2], b'\x1f\x90')
+        out = Frame(0x93, 34, 3, 200, 42, bytes(range(18)))
+        msg = wire_frame(out.encode(), USB_V2)
+        self.assertEqual(len(msg), 31)
+        for cut in range(32):
+            rx = StreamDecoder(radio=USB_V2)
+            self.assertEqual(rx.feed(b'noise' + msg[:cut]) + rx.feed(msg[cut:] + air[1:]), [out, q])
+            self.assertEqual(rx.feed(msg[:cut] + msg[cut+1:] + msg), [out] if cut < 31 else [out, out])
+        self.assertEqual(StreamDecoder(radio=USB_V2).feed(q.encode()), [])
+
+    def test_usb_replay(self):
+        import tempfile
+        from groundstation.protocol import USB_V2, STREAM, wire_frame
+        from groundstation.recording import Recorder, samples
+        frame = Frame(STREAM, 34, 1, 200, 42, struct.pack('<6h3H', -8, 2, 3, 4, 5, 6, 0, 0, 0))
+        msg = wire_frame(frame.encode(), USB_V2)
+        with tempfile.TemporaryDirectory() as folder:
+            log = Recorder(Path(folder), dict(profile=USB_V2, simulation=False))
+            log('rx', msg[:9])
+            log.event('transport_reset', {})
+            log('rx', msg[9:] + msg[:7])
+            log('rx', msg[7:])
+            log.close()
+            rows = list(samples(log.path))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]['values']['ax'], -8)
+
     def test_crc(self):
         self.assertEqual(crc16(b'123456789'), 0x29b1)
 

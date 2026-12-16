@@ -14,7 +14,7 @@ int main(){
     for(unsigned t=8;t<=320;t+=8){
         if(t%40==0)CHECK(FC_Range(.477f,t));
         CHECK(FC_PredictAt(0,0,1,t));
-        unsigned result=FC_Flow(0,0,100,63,0,100,.008f,0,0,t);
+        unsigned result=FC_Flow(0,0,100,63,0,100,.008f,0,0,0,t);
         CHECK(result==(t==8?0U:2U));FC_Refresh(t);
         if(t<=112)CHECK(!FC_State.horizontal_valid&&diagnostic(t).accepted_flow==0);
         if(t>=120){CHECK(FC_State.horizontal_valid);CHECK(FC_State.flow_age_ms>=100&&FC_State.flow_age_ms<=108);}

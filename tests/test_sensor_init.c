@@ -80,7 +80,8 @@ int main(void){
     reset_model();PAA3905_Init();SensorHub_Init();
     assert(Sensors.imu_ready&&Sensors.baro_ready&&Sensors.mag_ready&&Sensors.flow_ready);
     assert(Sensors.sample_seen==0);
-    assert(chip[0][3]==0x33&&chip[0][4]==0x73&&chip[0][6]==1&&chip[0][8]==0x83);
+    assert(wait_ms>=41 && !PAA3905_InitFault());
+    assert(chip[0][3]==0x33&&chip[0][4]==0x73&&chip[0][6]==0x77&&chip[0][8]==0x83);
     unsigned total=transactions,spi_total=spi_transactions;
     float p=7,t=8;assert(SPA06_GetDataChecked(&p,&t)&&p==101325&&t==25);
     fail_transaction=transactions+1;p=7;t=8;assert(!SPA06_GetDataChecked(&p,&t)&&p==7&&t==8);
@@ -90,7 +91,9 @@ int main(void){
         assert(failed_chip==0?!Sensors.imu_ready:failed_chip==1?!Sensors.baro_ready:!Sensors.mag_ready);
     }
     for(unsigned i=1;i<=spi_total;++i){reset_model();fail_spi=i;PAA3905_Init();assert(!PAA3905_IsReady());}
-    reset_model();spi_corrupt=1;PAA3905_Init();assert(!PAA3905_IsReady());
+    reset_model();spi_corrupt=1;PAA3905_Init();assert(!PAA3905_IsReady()&&PAA3905_InitFault()==5);
+    reset_model();optical[0][0]=0;PAA3905_Init();assert(!PAA3905_IsReady()&&PAA3905_InitFault()==2);
+    reset_model();optical[0][0x5f]=0;PAA3905_Init();assert(!PAA3905_IsReady()&&PAA3905_InitFault()==4);
     const uint8_t qmi_regs[]={2,3,4,6,8,9,11};
     for(unsigned i=0;i<sizeof(qmi_regs);++i){reset_model();corrupt_device=0;corrupt_reg=qmi_regs[i];SensorHub_Init();assert(!Sensors.imu_ready);}
     const uint8_t baro_regs[]={6,7,8,9};

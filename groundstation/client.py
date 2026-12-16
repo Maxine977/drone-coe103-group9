@@ -11,7 +11,7 @@ import secrets
 import struct
 import threading
 import time
-from .protocol import (Frame, radio_frame, StreamDecoder, REQUEST, RESULT, TELEMETRY, HELLO, POLL,
+from .protocol import (Frame, wire_frame, StreamDecoder, REQUEST, RESULT, TELEMETRY, HELLO, POLL,
     COMMAND, PARAM_READ, PARAM_WRITE, PLAN_BEGIN, PLAN_POINT, PLAN_COMMIT,
     EXTERNAL_POSITION, TIME_SYNC, PLAN_READ, OPERATION_STATUS, STREAM, SUBSCRIBE)
 from .mission import Mission, quantize
@@ -115,7 +115,7 @@ class Client:
             if self.cancel_event and self.cancel_event.is_set(): raise RuntimeError('Operation interrupted by STOP request')
             if attempt: self.retries+=1
             # Timestamp and sequence stay unchanged even across timeout retries.
-            self._log('tx',radio_frame(data) if self.decoder.radio else data); self.sent+=1; self.transport.write(data)
+            self._log('tx',wire_frame(data, self.decoder.radio)); self.sent+=1; self.transport.write(data)
             deadline=time.monotonic()+self.timeout
             while time.monotonic()<deadline:
                 if self.cancel_event and self.cancel_event.is_set(): raise RuntimeError('Operation interrupted by STOP request')

@@ -83,7 +83,7 @@ static void tick() {
     if(runState==2 && nowMs-rcMs>500U) {FC_StopMission();command=Vec3(0,0,-.15f);}
     acceleration=(command-velocity)*(1/.15f);velocity=velocity+acceleration*dt;position=position+velocity*dt;
     if(position.z<=.04f){position.z=.04f;velocity.z=0;acceleration.z=0;}
-    FC_Attitude(0,0,1,0,0,0,dt);FC_GyroSample(nowMs,0,0);
+    FC_Attitude(0,0,1,0,0,0,dt);FC_GyroSample(nowMs,0,0,0);
     FC_PredictAt(-acceleration.x/9.80665f,-acceleration.y/9.80665f,1+acceleration.z/9.80665f,nowMs);
     t.imu_ms=t.attitude_ms=t.rate_ms=t.velocity_ms=nowMs;t.sensor_seen|=1U;
     if(nowMs%40U==0&&!(faults&2U)) {FC_Range(position.z,nowMs);t.range=position.z;t.sensor_ms[1]=nowMs;t.sensor_seen|=2U;}
@@ -92,7 +92,8 @@ static void tick() {
         t.dx=count(flowX,-velocity.x*dt/(position.z*.002131944f));t.dy=count(flowY,-velocity.y*dt/(position.z*.002131944f));
         t.motion=(t.dx||t.dy)?0x80:0;t.flow_ms=nowMs;t.sensor_seen|=4U;t.flow_interval_ms=8;
         float mx,my;
-        if(FC_FlowGyro(nowMs,8,&mx,&my))FC_Flow(t.dx,t.dy,t.squal,t.observation,t.motion,t.shutter,dt,mx,my,nowMs);
+        float mz;
+        if(FC_FlowGyro(nowMs,8,&mx,&my,&mz))FC_Flow(t.dx,t.dy,t.squal,t.observation,t.motion,t.shutter,dt,mx,my,mz,nowMs);
         else FC_FlowGap();
     } else FC_FlowGap();
     FC_Refresh(nowMs);
@@ -129,7 +130,7 @@ API void Sim_Step(uint32_t ms) {
             }
         }
         FL_StreamTick(nowMs);
-        if(FL_StreamTake()){
+        if(FL_StreamTake(0)){
             FL_StreamEncode(frames[head++%64]);
             if(head-tail>64)++tail;
         }

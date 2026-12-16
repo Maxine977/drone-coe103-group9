@@ -4,7 +4,8 @@
 #include "PAA3905_Reg.h"
 #include "Delay.h"
 #include "Perf.h"
-static uint8_t ConfigFault,Configured;
+static uint8_t ConfigFault,Configured,InitFault;
+uint8_t PAA3905_InitFault(void) { return InitFault; }
 uint8_t PAA3905_IsReady(void) { return Configured; }
 
 void PAA3905_WriteReg(uint8_t RegAddress, uint8_t Data)
@@ -25,6 +26,7 @@ uint8_t PAA3905_ReadReg(uint8_t RegAddress)
 	MySPI_SwapByte(RegAddress);
 	Perf_DelayUs(2);
 	Data = MySPI_SwapByte(0xFF);
+    Perf_DelayCycles(12);
 	MySPI_Stop();
 	if(MySPI_GetFault())ConfigFault=1;
 	return Data;
@@ -33,9 +35,15 @@ uint8_t PAA3905_ReadReg(uint8_t RegAddress)
 void PAA3905_Init(void)
 {
 	ConfigFault=Configured=0;
-	MySPI_Init();
-	
-	PAA3905_WriteReg(PAA3905_POWER_UP_RESET, 0x5A);
+    MySPI_Init();
+    /* PAA3905 v0.80, Fig. 22. Keep NCS high through power stabilization. */
+    Delay_ms(40);
+    InitFault=0;
+    if(PAA3905_ReadReg(PAA3905_PRODUCT_ID)!=0xa2 || ConfigFault) {
+        InitFault=ConfigFault?1:2;
+        return;
+    }
+    PAA3905_WriteReg(PAA3905_POWER_UP_RESET, 0x5A);
 	
 	Delay_ms(1);
 	
@@ -50,7 +58,8 @@ void PAA3905_Init(void)
     uint8_t id=PAA3905_ReadReg(PAA3905_PRODUCT_ID),inverse=PAA3905_ReadReg(0x5f);
     uint8_t orientation=PAA3905_ReadReg(0x5b);
     PAA3905_WriteReg(0x7f,8);uint8_t mode=PAA3905_ReadReg(0x68);PAA3905_WriteReg(0x7f,0);
-    Configured=!ConfigFault&&id==0xa2&&inverse==0x5d&&orientation==0xa0&&mode==2;
+    InitFault=ConfigFault?1:id!=0xa2?3:inverse!=0x5d?4:orientation!=0xa0?5:mode!=2?6:0;
+    Configured=!InitFault;
 }
 
 uint8_t PAA3905_GetID(void)

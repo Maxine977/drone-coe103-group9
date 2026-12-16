@@ -230,6 +230,13 @@ uint8_t Telemetry_Pack (uint8_t group, const Telemetry_t *s, uint8_t b[18], uint
         for (unsigned i = 0; i < 8; ++i) age (b + i * 2, s->phase_cycles[i] / 72U);
         age (b + 16, s->interval_max_cycles / 72U);
         break;
+    case FlowHealthGroup:
+        put32 (b, s->navigation.missing);
+        put32 (b + 4, s->navigation.window);
+        put32 (b + 8, s->navigation.optical);
+        put32 (b + 12, s->navigation.innovation);
+        put16 (b + 16, s->navigation.prepared);
+        break;
     case NavigationHealthGroup:
         b[0] = s->navigation.enabled;
         b[1] = s->navigation.valid;

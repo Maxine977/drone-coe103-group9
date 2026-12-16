@@ -14,10 +14,12 @@ volatile Perf_t Perf;
 volatile uint32_t FlightMillis;
 volatile uint8_t Store_Busy;
 uint16_t Store_Data[16];
-uint8_t NRF24L01_TxAddress[5],NRF24L01_PcAddress[5]={0x91,0x92,0x93,0x94,0x95},NRF24L01_RxAddress[5]={0x11,0x22,0x33,0x44,0x55};
+#include "Pair.h"
+uint8_t NRF24L01_TxAddress[5],NRF24L01_PcAddress[5]=G9_PC_ADDR,NRF24L01_RxAddress[5]=G9_RC_ADDR;
 uint8_t NRF24L01_TxPacket[32],NRF24L01_RxPacket[32],NRF24L01_RxPipe;
 volatile uint32_t Serial_Errors,Serial_TxErrors,Serial_RxDropped;
 static uint8_t radioPending,imuMissing,rangeMissing,baroMissing,flowMissing;
+static float stubPress=101325.0f;
 static float stubHeight=.04f,stubVoltage=3.9f;
 static uint8_t gyroRamp;static uint32_t gyroRampOrigin;static uint16_t stubFlowInterval=8;
 static uint32_t stubCycles=12000,imuCalls,rangeCalls,flowCalls,mask;
@@ -54,9 +56,10 @@ void Serial_Init(uint32_t b){stubBaud=b;}
 void Serial_ChangeMode(uint8_t m){(void)m;}
 uint8_t Serial_TryWrite(const uint8_t *b,uint16_t n){CHECK(n==(G9_BENCH_CAPTURE?96:32));if(stubTxBlocked)return 0;memcpy(txReply,b,n);++serialReplies;return 1;}
 uint8_t Serial_ReadRaw(uint8_t *b){(void)b;return 0;}
-uint8_t NRF24L01_SendPoll(uint32_t now){(void)now;return 0;}
-uint8_t NRF24L01_IsBusy(void){return 0;}
-uint8_t NRF24L01_SendStart(uint32_t now){(void)now;++radioSends;return 1;}
+static uint8_t radioBusy;
+uint8_t NRF24L01_SendPoll(uint32_t now){(void)now;uint8_t done=radioBusy;radioBusy=0;return done;}
+uint8_t NRF24L01_IsBusy(void){return radioBusy;}
+uint8_t NRF24L01_SendStart(uint32_t now){(void)now;if(radioBusy)return 0;radioBusy=1;++radioSends;return 1;}
 uint8_t NRF24L01_Receive(void){uint8_t p=radioPending;radioPending=0;return p;}
 void Perf_Init(void){memset((void*)&Perf,0,sizeof(Perf));FlightMillis=0;}
 uint32_t Perf_Begin(void){return 0;}
@@ -66,8 +69,12 @@ void Perf_DelayCycles(uint32_t c){(void)c;}
 void Perf_StackPoll(void){}
 void SensorHub_Init(void){memset(&Sensors,0,sizeof(Sensors));Sensors.imu_ready=Sensors.flow_ready=Sensors.range_ready=Sensors.baro_ready=Sensors.mag_ready=1;Sensors.az=2048;Sensors.quality=100;Sensors.observation=0x3f;Sensors.shutter=100;}
 uint8_t SensorHub_Imu(uint32_t now){++imuCalls;if(imuMissing)return 0;if(gyroRamp)Sensors.gx=(int16_t)(now-gyroRampOrigin);Sensors.imu_ms=now;Sensors.sample_seen|=1U;return 1;}
-uint8_t SensorHub_Range(uint32_t now){++rangeCalls;if(rangeMissing||now-Sensors.range_ms<40)return 0;Sensors.range_ms=now;Sensors.sample_seen|=2U;Sensors.range_m=stubHeight;return 1;}
-uint8_t SensorHub_Baro(uint32_t now){if(baroMissing)return 0;Sensors.baro_ms=now;Sensors.sample_seen|=8U;Sensors.pressure=101325;Sensors.temperature=25;return 1;}
+uint8_t SensorHub_Range(uint32_t now,uint16_t *mm,uint8_t *status){
+    ++rangeCalls;
+    if(rangeMissing||now-Sensors.range_ms<40)return RangeNone;
+    *mm=(uint16_t)(stubHeight*1000+.5f);*status=0;return RangeOk;
+}
+uint8_t SensorHub_Baro(uint32_t now){if(baroMissing)return 0;Sensors.baro_ms=now;Sensors.sample_seen|=8U;Sensors.pressure=stubPress;Sensors.temperature=25;return 1;}
 uint8_t SensorHub_Mag(uint32_t now){Sensors.mag_ms=now;Sensors.sample_seen|=16U;return 1;}
 uint8_t SensorHub_Flow(uint32_t now){++flowCalls;if(flowMissing)return 0;Sensors.flow_interval_ms=stubFlowInterval;Sensors.flow_ms=now;Sensors.sample_seen|=4U;return 1;}
 static void remote(int8_t lv,uint8_t key,uint8_t pipe){memset(NRF24L01_RxPacket,0,32);NRF24L01_RxPacket[0]=0x10;NRF24L01_RxPacket[2]=(uint8_t)lv;NRF24L01_RxPacket[5]=key;NRF24L01_RxPipe=pipe;radioPending=1;flight_foreground();}
@@ -94,6 +101,91 @@ static void request_sample(uint8_t type,uint16_t seq,const uint8_t *payload,uint
     unsigned before=serialReplies;queue_sample(type,seq,payload,length,stamp);advance(16,0);CHECK(serialReplies==before+1);CHECK(txReply[4]==(uint8_t)seq&&txReply[28]==42);
 }
 static void request(uint8_t type,uint16_t seq,const uint8_t *payload,uint8_t length){request_sample(type,seq,payload,length,FlightMillis);}
+#if !G9_BENCH_CAPTURE
+/* Compare D output for a real slow change and for near-Nyquist noise. */
+static float vel_diff_ratio(float hz) {
+    PID_t old={0},vel;
+    old.Kd=1;
+    old.OutMin=-1000;
+    old.OutMax=1000;
+    vel=old;
+    float ref=0,cur=0;
+    for(unsigned i=0;i<375;++i) {
+        vel.Actual=old.Actual=sinf(6.2831853f*hz*.008f*i);
+        PID_Update(&old,.008f);
+        PID_UpdateVel(&vel);
+        if(i>=125) {
+            ref+=old.Out*old.Out;
+            cur+=vel.Out*vel.Out;
+        }
+    }
+    return sqrtf(cur/ref);
+}
+
+static void test_floor_bias(void) {
+    uint32_t prev=Sensors.range_ms;
+    float range=Sensors.range_m;
+    uint8_t seen=Sensors.sample_seen,seed=AttitudeSeeded;
+    int16_t old[6]={AX,AY,AZ,GX,GY,GZ};
+    float v[6]={0,0,1,0,0,0};
+    uint32_t now=0;
+
+    /* Raw chip readings from the floor test; corrected rates in body axes. */
+    AX=22;AY=88;AZ=2031;GX=-58;GY=-6;GZ=-4;
+    AttitudeSeeded=0;
+    Sensors.sample_seen|=2U;
+    for(unsigned phase=0;phase<6;++phase) {
+        for(unsigned i=0;i<ZeroCount;++i) {
+            now+=2;
+            if(phase==3 && i==512) now+=2; /* missing IMU sample */
+            Sensors.range_ms=phase==1 ? now-102 : now;
+            Sensors.range_m=phase==0 || phase==5 ? .8f : 0;
+            AX=22+(phase==2 ? (int)i/24 : 0); /* gradual tilt */
+            v[3]=(phase==5 ? 1.f : .5f)*DEG_TO_RAD;
+            v[4]=-.125f*DEG_TO_RAD;
+            v[5]=.25f*DEG_TO_RAD;
+            rest_gyro(v,now);
+            AttitudeSeeded=1;
+            if(phase<4) CHECK(fabsf(v[3]*RAD_TO_DEG-.5f)<.001f);
+            if(phase==4 && i==ZeroCount-1) CHECK(fabsf(v[3])+fabsf(v[4])<.00001f);
+            if(phase==5) CHECK(fabsf(v[3]*RAD_TO_DEG-.5f)<.001f);
+            CHECK(fabsf(v[5]*RAD_TO_DEG-.25f)<.001f);
+        }
+        /* Start each negative case with an empty window. */
+        if(phase<4) {
+            Sensors.range_m=.8f;
+            rest_gyro(v,now);
+        }
+    }
+    AttitudeSeeded=0;Sensors.sample_seen=0;
+    rest_gyro(v,now+2);
+    AttitudeSeeded=seed;
+    Sensors.range_ms=prev;Sensors.range_m=range;Sensors.sample_seen=seen;
+    AX=old[0];AY=old[1];AZ=old[2];GX=old[3];GY=old[4];GZ=old[5];
+}
+
+static void test_imu_bands(void) {
+    float slow=vel_diff_ratio(1),fast=vel_diff_ratio(50);
+    printf("D RMS ratio: 1Hz %.4f, 50Hz %.4f\n",slow,fast);
+    CHECK(slow>.99f && slow<=1.001f && fast<.8f);
+
+    /* Z vibration at 125 Hz and alternating yaw rates at 500 samples/s.
+     * Taking only the last sample would alias both into a constant. */
+    float yaw=FC_State.yaw;
+    for(unsigned i=0;i<40;++i) {
+        Sensors.az=2304;Sensors.gz=160;advance(2,0);
+        Sensors.az=2048;Sensors.gz=-160;advance(2,0);
+        Sensors.az=1792;Sensors.gz=160;advance(2,0);
+        Sensors.az=2048;Sensors.gz=-160;advance(2,0);
+        CHECK(fabsf(FC_State.climb)<.003f);
+    }
+    CHECK(fabsf(FC_State.yaw-yaw)<.001f);
+    CHECK(gz>9.99f && gz<10.01f);
+    Sensors.gz=0;
+    advance(8,0);
+}
+#endif
+
 int main(int argc,char **argv){
 #if G9_BENCH_CAPTURE
     flight_initialize();CHECK(stubBaud==921600);Sensors.ax=100;Sensors.ay=-200;Sensors.gx=32;Sensors.gy=-64;Sensors.gz=16;
@@ -122,6 +214,38 @@ int main(int argc,char **argv){
 #else
     (void)argc;(void)argv;
     flight_initialize();advance(2000,0);expect_stopped();CHECK(AttitudeSeeded&&FC_State.vertical_valid);CHECK(imuCalls==1000&&rangeCalls==250&&flowCalls==250);
+    /* Fresh raw pressure must not refresh the accepted observation on every read. */
+    unsigned reads=0,updates=0;
+    for(unsigned i=0;i<384;++i){
+        uint32_t raw=Sensors.baro_ms,age=FC_State.baro_age_ms;
+        advance(1,0);
+        if(raw!=Sensors.baro_ms)++reads;
+        if(FC_State.baro_age_ms<age)++updates;
+    }
+    CHECK(reads==12 && updates==4 && FC_State.vertical_valid);
+    /* Sub-Pa steps survive conversion and keep the correct sign and zero. */
+    CHECK(BaroRelM==0);
+    stubPress=101324.75f;advance(32,0);CHECK(fabsf(BaroRelM-.0208f)<.0001f);
+    stubPress=101326.0f;advance(32,0);CHECK(fabsf(BaroRelM+.0833f)<.0001f);
+    stubPress=101325.0f;advance(32,0);CHECK(BaroRelM==0);
+    test_floor_bias();
+    test_imu_bands();
+    /* Unobserved acceleration must not integrate forever on a stopped board. */
+    Sensors.ax=256;Sensors.ay=-512;Sensors.az=1792;
+    Sensors.gx=-112;Sensors.gy=48;Sensors.gz=176;
+    advance(4,0);
+    CHECK(ax==.25f && ay==-.125f && az==.875f);
+    CHECK(fabsf(gx-3)<.001f && fabsf(gy+7)<.001f && fabsf(gz+11)<.001f);
+    Sensors.ax=Sensors.ay=Sensors.gx=Sensors.gy=Sensors.gz=0;Sensors.az=2048;
+    advance(240,0);
+    /* Preempted, invalid and failed foreground reads cannot refresh range. */
+    uint32_t old_range=Sensors.range_ms,old_bus=Sensors.bus_errors;
+    range_result=RangeOk;range_stamp=FlightMillis-17;range_mm=900;
+    range_tick(FlightMillis);CHECK(Sensors.range_ms==old_range);
+    range_result=RangeInvalid;range_tick(FlightMillis);CHECK(Sensors.range_ms==old_range);
+    range_result=RangeFault;range_tick(FlightMillis);
+    CHECK(Sensors.range_ms==old_range&&Sensors.bus_errors==old_bus+1);
+    range_foreground();
     CHECK(Flight_ProtocolCommand(1,1)==7); // telemetry/boot never supplies an RC heartbeat
     remote(0,1,1);advance(8,0);expect_stopped();CHECK(!RcSeen&&RcReceived==0); // PC pipe cannot impersonate RC
     remote(0,0,0);advance(1,0);CHECK(RcReceived==1&&RcSeen&&RcRxGapMax==0);
@@ -155,11 +279,12 @@ int main(int argc,char **argv){
        the first known 8 ms increment by time since the last published sample. */
     stubHeight=.477f;
     float history_x=123,history_y=-123;
-    CHECK(FC_FlowGyro(FlightMillis,8,&history_x,&history_y));
+    float history_z;
+    CHECK(FC_FlowGyro(FlightMillis,8,&history_x,&history_y,&history_z));
     CHECK(Flight_ProtocolCommand(6,200)==0);
-    CHECK(!FC_FlowGyro(FlightMillis,8,&history_x,&history_y));
+    CHECK(!FC_FlowGyro(FlightMillis,8,&history_x,&history_y,&history_z));
     Sensors.observation=0x3f;Sensors.motion=0x80;Sensors.dx=-1;Sensors.dy=0;
-    advance(8,0);CHECK(!FC_FlowGyro(FlightMillis,8,&history_x,&history_y)&&FC_State.flow_forward==0);
+    advance(8,0);CHECK(!FC_FlowGyro(FlightMillis,8,&history_x,&history_y,&history_z)&&FC_State.flow_forward==0);
     advance(72,0);CHECK(FC_State.flow_forward>.1f);
     flowMissing=1;advance(24,0);flowMissing=0;advance(8,0);
     CHECK(FC_State.flow_forward>.1f&&FC_State.flow_forward<.15f);
@@ -190,7 +315,12 @@ int main(int argc,char **argv){
     CHECK(Flight_ProtocolCommand(6,202)==0);
     gyroRampOrigin=FlightMillis;gyroRamp=1;Sensors.gx=0;
     advance(200,1);while((FlightMillis&7U)!=7U)advance(1,1);
+    FC_NavDiagnostics_t flowBefore,flowAfter;
+    FC_NavigationDiagnostics(FlightMillis,&flowBefore);
+    CHECK(flowBefore.prepared>0);
     flowMissing=1;advance(24,1);flowMissing=0;stubFlowInterval=32;advance(8,1);
+    FC_NavigationDiagnostics(FlightMillis,&flowAfter);
+    CHECK(flowAfter.prepared==flowBefore.prepared&&flowAfter.missing==flowBefore.missing+3);
     CHECK(Sensors.flow_ms==FlightMillis&&FC_State.flow_age_ms==0);
     float expectedMean=((float)(Sensors.flow_ms-gyroRampOrigin)-48-16)/16*DEG_TO_RAD;
     CHECK(fabsf(FC_State.flow_forward+expectedMean*FC_Parameter(8)*FC_State.height)<.00005f);
@@ -280,14 +410,15 @@ int main(int argc,char **argv){
             CHECK(radioSends==previous+1&&NRF24L01_TxPacket[0]==0x12);
             CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_RxAddress,5));
         }else if(previous!=radioSends){
-            CHECK(t%100<96&&NRF24L01_TxPacket[0]==0x93);
+            CHECK(t%100<96&&NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x93);
             CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_PcAddress,5));
             ++pushed;
         }
     }
-    CHECK(pushed>=230&&pushed<=240);
+    /* A pending frame survives the RC guard slot. */
+    CHECK(pushed>=240&&pushed<=250);
     queue_sample(13,402,cancel,2,FlightMillis);LinkPending=3;
-    advance(10,0);CHECK(NRF24L01_TxPacket[0]==0x91&&NRF24L01_TxPacket[10]==0);
+    advance(10,0);CHECK(NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x91&&NRF24L01_TxPacket[10]==0);
     unsigned quiet=radioSends;advance(24,0);CHECK(quiet==radioSends);
     /* Instrumentation uses unsigned clock differences and only real RC input. */
     RcRxGapMax=RcApplyGapMax=0;RcRxSeen=RcSeen=1;
@@ -306,14 +437,19 @@ int main(int argc,char **argv){
     radioPending=1;
     flight_foreground();
     CHECK(!LinkPending);
-    group_frame(NRF24L01_RxPacket);
+    bridge_pack(NRF24L01_RxPacket);
+    NRF24L01_RxPacket[0]=30;
+    radioPending=1;
+    flight_foreground();
+    CHECK(!LinkPending);
+    NRF24L01_RxPacket[0]=31;
     radioPending=1;
     flight_foreground();
     CHECK(LinkPending==3);
     advance(16,0);
-    CHECK(FL_Session()==42 && NRF24L01_TxPacket[1]==0xc1);
-    group_frame(NRF24L01_TxPacket);
-    CHECK(NRF24L01_TxPacket[1]==1 && NRF24L01_TxPacket[10]==0);
+    CHECK(FL_Session()==42 && NRF24L01_TxPacket[0]==31 && NRF24L01_TxPacket[1]==0x91);
+    CHECK(NRF24L01_TxPacket[2]==1 && NRF24L01_TxPacket[10]==0);
+    CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_PcAddress,5));
 
     stop_flight();
     Sensors.ax=-32; Sensors.ay=43; Sensors.az=2064;
@@ -361,6 +497,19 @@ int main(int argc,char **argv){
     CHECK(AXOffset==-32 && (int16_t)Store_Data[1]==-32);
     expect_stopped();
 
+    for(unsigned lag=0;lag<=1;++lag){
+        CHECK(FC_SetParameter(21,(float)lag) && FC_ApplyParameters());
+        FC_ResetEstimator();AttitudeSeeded=0;
+        rangeMissing=1;Sensors.ay=43;Sensors.ax=-32;
+        advance(320,0);
+        float last_x=FC_State.x,last_y=FC_State.y;
+        Sensors.ay+=40;Sensors.ax-=20;
+        advance(3000,0);expect_stopped();
+        CHECK(!FC_State.horizontal_valid && FC_State.vertical_valid);
+        CHECK(FC_State.vx==0 && FC_State.vy==0 && FC_State.x==last_x && FC_State.y==last_y);
+        Sensors.ay=43;Sensors.ax=-32;rangeMissing=0;stubHeight=.477f;
+        advance(2000,0);CHECK(FC_State.horizontal_valid);
+    }
     printf("PASS actual main foreground/ISR: %u checks, IMU calls %lu\n",checks,(unsigned long)imuCalls);return 0;
 #endif
 }

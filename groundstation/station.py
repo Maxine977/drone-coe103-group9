@@ -30,7 +30,8 @@ class Station:
         self.stop_event=threading.Event(); self.client=None; self.recorder=None; self.profile=None; self.connection=None
         self.emergency=threading.Event()
         self.replay=None; self.replay_next=None; self.replay_started=0; self.replay_origin=0; self.replay_speed=1
-        self.history=deque(maxlen=1500); self.events=deque(maxlen=60); self.latest={}
+        self.history=deque(maxlen=40000); self.epoch=secrets.token_hex(8)
+        self.events=deque(maxlen=60); self.latest={}
         self.mode='disconnected'; self.error=''; self.poll_schedule='overview'; self.poll_index=0; self.poll_rate=125
         self.streaming=False; self.next_renew=0; self.stream_warning=''
         self.sample_times=deque(maxlen=1500); self.frame_times=deque(maxlen=800)
@@ -80,7 +81,26 @@ class Station:
         with self.lock:
             return list(self.client.parameter_catalog()) if self.client else list(CATALOG)
 
-    def snapshot(self):
+    def _reset_samples(self):
+        self.epoch=secrets.token_hex(8)
+        self.latest.clear(); self.history.clear(); self.trends.clear(); self.trend_time.clear()
+        self.sample_times.clear(); self.frame_times.clear(); self.last_frame=None
+
+    def _history_since(self, after, epoch):
+        # Preserve the short snapshot used by scripts. The UI asks for an initial
+        # minute, then only the tail it missed, including after a background tab wakes.
+        if after is None:
+            after=self.sequence-1500
+        elif epoch!=self.epoch or after>self.sequence:
+            after=0
+        rows=[]
+        for sample in reversed(self.history):
+            if sample['event_id']<=after: break
+            rows.append(sample)
+        rows.reverse()
+        return rows
+
+    def snapshot(self, after=None, epoch=None):
         with self.lock:
             now=time.monotonic()
             recording=self.recorder.status() if self.recorder else dict(self.recording_status)
@@ -101,7 +121,9 @@ class Station:
                 samples_per_second=counts,distinct_per_second={k:len(v) for k,v in unique.items()},
                 frames_per_second=sum(now-t<=1 for t in self.frame_times),
                 stream_gaps=self.client.stream_lost if self.client else 0,parameter_count=self.client.parameter_count if self.client else None,mode=self.mode,connected=self.connected,owner=self.owner,error=self.error,sequence=self.sequence,
-                latest=latest,history=list(self.history),trends=list(self.trends),events=list(self.events),schedule=self.poll_schedule,poll_rate=self.poll_rate,
+                latest=latest,epoch=self.epoch,history=self._history_since(after,epoch),
+                trends=list(self.trends) if after is None else [],events=list(self.events),schedule=self.poll_schedule,poll_rate=self.poll_rate,
+                port=self.connection[1] if self.connected else None,baud=self.connection[2] if self.connected else None,
                 log=recording['file'],recording=recording,profile=self.profile,mission=copy.deepcopy(self.mission),source_simulation=self.source_simulation,
                 unresolved=self.client.pending.sequence if self.client and self.client.pending else None,
                 zero_supported=bool(self.client and self.client.capabilities&0x80),
@@ -123,8 +145,11 @@ class Station:
             row=dict(data,_received=time.monotonic(),event_id=self.sequence)
             self.latest[data['name']]=row
             item={k:v for k,v in row.items() if k!='_received'}
-            self.history.append(item)
             name=data['name']; stamp=data['sample_ms']
+            # Device milliseconds wrap at 2**32. A delayed sample must not evict newer ones.
+            while self.history and 61000 < (stamp-self.history[0]['sample_ms'])&0xffffffff < 0x80000000:
+                self.history.popleft()
+            self.history.append(item)
             if name in ('navigation','target') and (name not in self.trend_time or
                     (stamp-self.trend_time[name])&0xffffffff>=250):
                 self.trend_time[name]=stamp
@@ -137,7 +162,7 @@ class Station:
             if item['event']=='mission':
                 self.mission=item['result']
             elif item['event']=='transport_reset':
-                self.latest.clear(); self.history.clear(); self.trends.clear(); self.trend_time.clear()
+                self._reset_samples()
                 self.mission=None
             elif isinstance(item['result'],str):
                 self.events.appendleft(dict(time=f"+{item['received_s']:.3f}s",
@@ -173,7 +198,18 @@ class Station:
                 self.stream_warning='未收到主动遥测，已回到轮询'
                 c.subscribe('overview',0)
                 return
-            c.subscribe(self.poll_schedule,self.poll_rate)
+            # A subscription is idempotent. A lost ACK with live data does not
+            # justify reopening the serial port or clearing the sample history.
+            before=c.stream_frames
+            try:
+                c.subscribe(self.poll_schedule,self.poll_rate)
+            except UncertainResult:
+                if c.stream_frames==before:
+                    raise
+                self.stream_warning='续订回执超时，遥测仍在接收'
+                self.next_renew=time.monotonic()+.15
+                return
+            self.stream_warning=''
             self.next_renew=time.monotonic()+.75
 
     def _disconnect(self):
@@ -232,7 +268,7 @@ class Station:
             self.connection=(profile,port,baud); self.profile=profile; self.mode='simulation' if profile=='simulation' else 'live'
             self.mission=mission
             self.source_simulation=profile=='simulation'
-            self.connected=True; self.owner=hello['owner']; self.error=''; self.latest.clear(); self.history.clear(); self.trends.clear(); self.trend_time.clear()
+            self.connected=True; self.owner=hello['owner']; self.error=''; self._reset_samples()
         self._configure_stream()
         return hello
     def _execute(self, action, args):
@@ -262,7 +298,7 @@ class Station:
             self.replay_started=time.monotonic(); self.replay_speed=speed
             self.replay_clock=self.replay_origin; self.source_simulation=first['simulation']
             with self.lock:
-                self.mode='replay'; self.profile=path.name; self.latest.clear(); self.history.clear(); self.trends.clear(); self.trend_time.clear()
+                self.mode='replay'; self.profile=path.name; self._reset_samples()
                 self.events.clear(); self.error=''; self.mission=first['mission']
                 for item in initial: self._play(item)
             return {'file':path.name,'speed':speed}
@@ -321,7 +357,7 @@ class Station:
         transport=SerialTransport(port,profile=profile,baud=baud)
         self._record_event('transport_reset','重新打开串口')
         with self.lock:
-            self.latest.clear(); self.history.clear(); self.trends.clear(); self.trend_time.clear(); self.mission=None
+            self._reset_samples(); self.mission=None
         hello=self.client.reconnect(transport)
         with self.lock: self.owner=hello['owner']
         mission=self.client.read_mission().to_dict()

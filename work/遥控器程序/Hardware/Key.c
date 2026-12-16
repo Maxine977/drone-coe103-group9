@@ -1,7 +1,7 @@
 #include "stm32f10x.h"                  // Device header
 #include "Delay.h"
 
-uint8_t Key_Num;
+static volatile uint8_t Key_Num;
 
 void Key_Init(void)
 {

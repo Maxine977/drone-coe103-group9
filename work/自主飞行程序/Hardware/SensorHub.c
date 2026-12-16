@@ -1,5 +1,6 @@
 #include "stm32f10x.h"
 #include "SensorHub.h"
+#include "QMI8658_Reg.h"
 #include "MyI2C.h"
 #include "MyI2C2.h"
 #include "MySPI.h"
@@ -63,7 +64,8 @@ void SensorHub_Init(void) {
     Sensors.imu_ready=SensorBus_Read(0xd6,0,&id,1)&&id==5 &&
         SensorBus_Configure(0xd6,0x08,0,0x83) && SensorBus_Configure(0xd6,0x02,0x40,0xff) &&
         SensorBus_Configure(0xd6,0x03,0x33,0xff) && SensorBus_Configure(0xd6,0x04,0x73,0xff) &&
-        SensorBus_Configure(0xd6,0x06,0x01,0xff) && SensorBus_Configure(0xd6,0x09,0x80,0xff) &&
+        /* Matched bandwidth at the shared 896.8 Hz ODR. */
+        SensorBus_Configure(0xd6,QMI8658_CTRL5,QMI8658_LPF_120HZ,0xff) && SensorBus_Configure(0xd6,0x09,0x80,0xff) &&
         SensorBus_Write(0xd6,0x0a,0) && status_wait(0xd6,0x2d,0x80,0) &&
         SensorBus_Configure(0xd6,0x0b,1,0xff) && SensorBus_Write(0xd6,0x0a,0x12) &&
         status_wait(0xd6,0x2d,0x80,0x80) && SensorBus_Write(0xd6,0x0a,0) &&
@@ -120,16 +122,17 @@ uint8_t SensorHub_Mag(uint32_t now) {
     Sensors.mx=signed_le(d);Sensors.my=signed_le(d+2);Sensors.mz=signed_le(d+4);
     Sensors.mag_ms=now;Sensors.sample_seen|=16U;return 1;
 }
-uint8_t SensorHub_Range(uint32_t now) {
-    uint8_t ready=0;VL53L1X_Result_t result;
-    if(!Sensors.range_ready) return 0;
-    if(VL53L1X_CheckForDataReady(0x52,&ready)!=0) { ++Sensors.bus_errors;return 0; }
-    if(!ready) return 0;
-    if(VL53L1X_GetResult(0x52,&result)!=0) { ++Sensors.bus_errors;return 0; }
-    if(VL53L1X_ClearInterrupt(0x52)!=0) { ++Sensors.bus_errors;return 0; }
-    Sensors.range_status=result.Status;
-    if(result.Status!=0) { ++Sensors.range_invalid;return 0; }
-    Sensors.range_m=(float)result.Distance*.001f;Sensors.range_ms=now;Sensors.sample_seen|=2U;return 1;
+uint8_t SensorHub_Range(uint32_t now, uint16_t *mm, uint8_t *status) {
+    uint8_t ready=0;
+    VL53L1X_Result_t result;
+    (void)now;
+    if(!Sensors.range_ready) return RangeNone;
+    if(VL53L1X_CheckForDataReady(0x52,&ready)!=0) return RangeFault;
+    if(!ready) return RangeNone;
+    if(VL53L1X_GetResult(0x52,&result)!=0 || VL53L1X_ClearInterrupt(0x52)!=0) return RangeFault;
+    *status=result.Status;
+    *mm=result.Distance;
+    return result.Status ? RangeInvalid : RangeOk;
 }
 uint8_t SensorHub_Flow(uint32_t now) {
     uint8_t d[14],i;

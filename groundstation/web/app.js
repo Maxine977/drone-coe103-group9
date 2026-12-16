@@ -68,7 +68,7 @@ function route(){
   render();
 }
 window.addEventListener('hashchange',route);
-function drawMap(id,plan,history=[],origin={x_m:0,y_m:0}){
+function drawMap(id,plan,path=[],origin={x_m:0,y_m:0}){
   const el=$(id);let index=0;
   const add=(tag,props,label)=>{
     let node=el.children[index++];
@@ -81,7 +81,6 @@ function drawMap(id,plan,history=[],origin={x_m:0,y_m:0}){
     if(label!=null)text(node,label);
   };
   const points=[[origin.x_m||0,origin.y_m||0],...(plan?.waypoints||[]).map(p=>[p[0]+(origin.x_m||0),p[1]+(origin.y_m||0)])];
-  const path=history.filter(d=>d.values.x_m!=null&&d.values.y_m!=null).map(d=>[d.values.x_m,d.values.y_m]);
   const all=[...points,...path].flat();
   const lo=Math.floor(Math.min(-.5,...all)),hi=Math.ceil(Math.max(.5,...all));
   const width=Math.max(260,el.clientWidth||600),height=el.clientHeight||210,side=Math.min(width-100,height-60);
@@ -99,7 +98,12 @@ function drawMap(id,plan,history=[],origin={x_m:0,y_m:0}){
   add('text',{x:width-2,y:height-3,'text-anchor':'end',fill:'var(--muted)','font-size':12},'y 右 / m');
   add('polyline',{points:points.map(p=>`${px(p)},${py(p)}`).join(' '),fill:'none',stroke:'var(--muted)','stroke-width':1.5,'stroke-dasharray':'5 4'});
   points.forEach((p,i)=>{if(i&&p[0]===points[0][0]&&p[1]===points[0][1])return;add('circle',{cx:px(p),cy:py(p),r:3,fill:'var(--surface)',stroke:'var(--muted)'});add('text',{x:px(p)+7,y:py(p)-7,fill:'var(--muted)','font-size':12},i===0?'起点':i);});
-  if(path.length){add('polyline',{points:path.map(p=>`${px(p)},${py(p)}`).join(' '),fill:'none',stroke:'var(--chart-1)','stroke-width':2});const p=path.at(-1);add('circle',{cx:px(p),cy:py(p),r:5,fill:'var(--chart-1)'});}
+  if(path.length){
+    add('polyline',{points:path.map(p=>`${px(p).toFixed(2)},${py(p).toFixed(2)}`).join(' '),
+      fill:'none',stroke:'var(--chart-1)','stroke-width':1,'stroke-linejoin':'round'});
+    const p=path.at(-1);
+    add('circle',{cx:px(p),cy:py(p),r:3,fill:'var(--chart-1)'});
+  }
   while(el.children.length>index)el.lastChild.remove();
 }
 
@@ -335,7 +339,8 @@ function render(){
       !validNav(1)||!fresh('navigation')?'定位无效 · 仅显示估计轨迹':`上次接收 ${state.latest.navigation.received_age_ms} ms 前`);
   if(activeView==='overview'){
     text($('height-info'), paused?'曲线已暂停 · m':state.latest.navigation && !validNav(2)?'高度无效 · 仅供排查 / m':'单位：m');
-    drawMap('map',paused?.plan||state.mission||mission,source().window('navigation',spanMs()),paused?.origin||latest('origin'));
+    $('clear-track').disabled=!!paused||traces.track.length<2;
+    drawMap('map',paused?.plan||state.mission||mission,source().track,paused?.origin||latest('origin'));
     chart('height-chart',[{group:'navigation',field:'height_m',name:'估计高度'},{group:'target',field:'height_m',name:'目标高度'}],'height-legend');
     const health=latest('sensor_health'), healthCurrent=fresh('sensor_health');
     const healthRows=[['IMU',0,'imu',20],['测距',1,'range',120],['光流',2,'flow',120],['气压',3,'baro',500],['磁场',4,'mag',120]].map(([label,bit,name,limit])=>{
@@ -510,6 +515,10 @@ document.addEventListener('pointerdown',e=>{
 $('freeze').onclick=()=>{
     paused=paused?null:{buffer:traces.copy(),plan:structuredClone(state.mission||mission),
         origin:latest('origin'),group:scopeGroup()};
+    render();
+};
+$('clear-track').onclick=()=>{
+    traces.track=traces.track.slice(-1);
     render();
 };
 $('span').onchange=render;

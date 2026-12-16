@@ -1,12 +1,24 @@
 'use strict';
 
-// One history clock for the map and every plot. Keep raw samples for inspection;
-// only the SVG path is reduced to screen resolution.
+// Keep the XY trace for this session independently of the rolling plots.
 class TraceBuffer {
     end = null;
     rows = new Map();
+    track = [];
+    addPosition({x_m:x, y_m:y}) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        const last = this.track.at(-1);
+        if (last && x === last[0] && y === last[1]) return;
+        this.track.push([x,y]);
+        // Bound SVG work on long runs. Thin only the older half, keeping
+        // the start, the full time span and all recent positions.
+        if (this.track.length > 8192) {
+            this.track = this.track.filter((_,i) => i >= 4096 || i % 2 === 0);
+        }
+    }
     add(batch) {
         for (const row of batch) {
+            if (row.name === 'navigation') this.addPosition(row.values);
             const t = this.end == null ? row.sample_ms : this.end + ((row.sample_ms - this.end) | 0);
             this.end = Math.max(this.end ?? t, t);
             if (!this.rows.has(row.name)) this.rows.set(row.name, []);
@@ -26,6 +38,7 @@ class TraceBuffer {
     copy() {
         const snapshot = new TraceBuffer();
         snapshot.end = this.end;
+        snapshot.track = this.track.slice();
         for (const [key, rows] of this.rows) snapshot.rows.set(key, rows.slice());
         return snapshot;
     }

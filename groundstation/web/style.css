@@ -78,6 +78,7 @@ dialog #notice {position:static; margin-top:12px}
 .panel-head {min-height:26px}
 .panel-head h2 {flex:none}
 .panel-head span {text-align:right}
+#clear-track {margin-left:auto; font-size:12px; min-height:26px; padding:2px 8px}
 .panel-head a {font-size:13px; text-decoration:underline; text-underline-offset:3px}
 .chart, #map, #plan-map {display:block; width:100%; height:clamp(195px,24vh,320px)}
 .chart {position:relative; contain:layout paint; touch-action:pan-y; cursor:crosshair; font-size:12px}

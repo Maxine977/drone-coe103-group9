@@ -144,6 +144,7 @@ API int Board_Parameter(uint16_t id,float value){if(RunState!=STATE_STOP)return 
 API int Board_Apply(void){return Flight_ProtocolCommand(6,0);}
 API int Board_Plan(const FC_Plan_t *plan){return FC_SetPlan(plan);}
 API int Board_Command(uint8_t cmd){return Flight_ProtocolCommand(cmd,0);}
+API int Board_Mode(void){return FlyMode;}
 API void Board_Remote(int8_t lv,int8_t rh,int8_t rv,uint8_t key){
     memset(NRF24L01_RxPacket,0,32);NRF24L01_RxPacket[0]=0x10;NRF24L01_RxPacket[2]=(uint8_t)lv;
     NRF24L01_RxPacket[3]=(uint8_t)rh;NRF24L01_RxPacket[4]=(uint8_t)rv;NRF24L01_RxPacket[5]=key;NRF24L01_RxPipe=0;radio_pending=1;

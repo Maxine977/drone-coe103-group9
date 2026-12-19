@@ -44,7 +44,7 @@ bool DelayedHorizontal::configure (const FlowConfig& flow, uint16_t delay, float
 }
 
 bool DelayedHorizontal::predict (uint32_t now, float ax, float ay, float h, float yaw, float tilt,
-                                 uint32_t range_ms, bool seen, bool hold) {
+                                 uint32_t range_ms, bool seen, bool hold, const FlowView& view) {
     G9_NAV_TRACE (1, 0, 0, 0);
     if (!valid ()) return false;
     if (!finite (ax) || !finite (ay) || fabsf (ax) > 100 || fabsf (ay) > 100) {
@@ -67,7 +67,7 @@ bool DelayedHorizontal::predict (uint32_t now, float ax, float ay, float h, floa
         ax = ay = 0;
     }
     if (!x.pred_pair (now, ax, &y, ay)) return false;
-    geometry.push (now, h, yaw, tilt, range_ms, seen);
+    geometry.push (now, h, yaw, tilt, range_ms, seen, view);
     // Bounded progress even after optical or external input stops. A prediction
     // processes at most one queued optical observation, never an unbounded drain.
     if (pos_lag && flow_cnt) proc_one ();
@@ -93,7 +93,7 @@ bool DelayedHorizontal::convert (const FlowSample& input, uint32_t opt_ms, uint1
     s.height = mean.eff_alt;
     s.tilt_cos = 1;
     s.range_age = mean.range_age;
-    if (!conv.convert (s)) {
+    if (!conv.convert (s, flow_arm (), mean.view)) {
         ++rej_opt;
         return false;
     }

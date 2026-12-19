@@ -280,12 +280,13 @@ int main(int argc,char **argv){
     advance(136,0);remote(0,0,0);advance(1,0);CHECK(RcReceived==2&&RcRxGapMax==137&&RcApplyGapMax==137);
     ready();CHECK(Flight_ProtocolCommand(2,2)==0);CHECK(FC_State.mission_active);advance(16,1);
     remote(20,0,0);advance(8,0);CHECK(!FC_State.mission_active); // manual takeover cancels navigation
-    remote(0,2,0);advance(2,0);expect_stopped(); // emergency before other work
-    run_manual();imuMissing=1;advance(24,0);expect_stopped();imuMissing=0;advance(40,1);
+    remote(0,2,0);advance(2,0);expect_stopped();CHECK(LastStop==StopRemote); // emergency before other work
+    run_manual();imuMissing=1;advance(24,0);expect_stopped();CHECK(LastStop==StopImu);imuMissing=0;advance(40,1);
     FlyMode=MODE_ALT;run_manual();rangeMissing=baroMissing=1;advance(3000,1);expect_stopped();CHECK(!FC_State.mission_active);
     rangeMissing=baroMissing=0;advance(2000,1);FlyMode=MODE_ALT;
     ready();CHECK(Flight_ProtocolCommand(2,3)==0);advance(600,0);CHECK(!FC_State.mission_active);CHECK(HeightRatePID.Target<0); // RF watchdog not fed by foreground work
-    stop_flight();advance(40,1);run_manual();stubCycles=150000;advance(2,1);expect_stopped();stubCycles=12000;
+    stop_flight();advance(40,1);run_manual();stubCycles=144000;advance(1,1);expect_stopped();CHECK(LastStop==StopDeadline);
+    stubCycles=12000;advance(1,1);
     run_manual();MaintenanceBusy=1;advance(1,0);expect_stopped();MaintenanceBusy=0;
     ready();remote(0,2,0);advance(2,0);expect_stopped();CHECK(Flight_ProtocolCommand(5,4)==9);flight_foreground();CHECK(saves==1);advance(16,0);expect_stopped();
     /* Actual coherent telemetry hook: timings, raw sensor mapping, PID scales. */
@@ -351,7 +352,14 @@ int main(int argc,char **argv){
     CHECK(flowAfter.prepared==flowBefore.prepared&&flowAfter.missing==flowBefore.missing+3);
     CHECK(Sensors.flow_ms==FlightMillis&&FC_State.flow_age_ms==0);
     float expectedMean=((float)(Sensors.flow_ms-gyroRampOrigin)-48-16)/16*DEG_TO_RAD;
-    CHECK(fabsf(FC_State.flow_forward+expectedMean*FC_Parameter(8)*FC_State.height)<.00005f);
+    CHECK(FC_FlowGyro(FlightMillis,32,&history_x,&history_y,&history_z));
+    CHECK(fabsf(history_y-expectedMean)<.00001f);
+    /* No counts: the IMU moves relative to the lens 12 mm below it.
+       Use the current small pitch as an approximation to the exposure mean. */
+    float ct=cosf(FC_State.pitch),st=sinf(FC_State.pitch);
+    float depth=(FC_State.height+.012f*(1-ct)-.018f*st)/ct;
+    float forward=(-expectedMean*(FC_Parameter(8)*depth+.012f)-st*FC_State.climb)/ct;
+    CHECK(fabsf(FC_State.flow_forward-forward)<.0005f);
     gyroRamp=0;Sensors.gx=0;stubFlowInterval=8;
     /* Opt-in candidate runs through actual IRQ phases and protocol mailbox. */
     stop_flight();CHECK(FC_SetParameter(21,1)&&FC_SetParameter(22,0)&&FC_SetParameter(23,100));
@@ -541,6 +549,15 @@ int main(int argc,char **argv){
         Sensors.ay=43;Sensors.ax=-32;rangeMissing=0;stubHeight=.477f;
         advance(2000,0);CHECK(FC_State.horizontal_valid);
     }
+    /* Exercise deadline boundaries separately from the timed gyro ramp. */
+    FlyMode=MODE_ALT;
+    stubCycles=12000;run_manual();CHECK(LastStop==StopNone);
+    stubCycles=72000;advance(2,1);CHECK(RunState==STATE_RUNNING);
+    stubCycles=71999;advance(1,1);stubCycles=72000;advance(2,1);CHECK(RunState==STATE_RUNNING);
+    advance(1,1);expect_stopped();stubCycles=12000;
+    CHECK(Flight_ProtocolCommand(0,1)==0 && LastStop==StopDeadline);
+    uint8_t diag[18],size;uint32_t stamp;
+    CHECK(Flight_ProtocolTelemetry(48,diag,&size,&stamp) && size==18 && (diag[17]>>4)==StopDeadline);
     printf("PASS actual main foreground/ISR: %u checks, IMU calls %lu\n",checks,(unsigned long)imuCalls);return 0;
 #endif
 }

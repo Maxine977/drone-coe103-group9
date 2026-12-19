@@ -72,3 +72,4 @@ sim/report.html
 # Local art-direction scratch and raw traffic recordings
 .taste-skill/
 *.jsonl
+docs/dialog.md

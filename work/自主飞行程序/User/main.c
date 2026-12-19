@@ -188,10 +188,20 @@ static void reset_controllers(void) {
     PID_Init(&ForwardRatePID);PID_Init(&RightRatePID);PID_Init(&HeightRatePID);
     YawPID.Target=Yaw;
 }
-static void stop_flight(void) {
+/* Group 48, flags[15:12]. Keep the first cause across repeated STOPs
+ * until the next successful arm. Mission reasons are a separate field. */
+enum StopCause {
+    StopNone=0, StopDeadline, StopNavAge, StopNavSubmit, StopImu,
+    StopAttitude, StopTilt, StopVertical, StopRc, StopLanding,
+    StopLowLanding, StopRcLanding, StopRemote, StopStation, StopMission, StopService
+};
+static uint8_t LastStop;
+static void stop_for(enum StopCause cause) {
+    if(RunState!=STATE_STOP) LastStop=(uint8_t)cause;
     RcPending=0;
     RunState=STATE_STOP;FC_StopMission();reset_controllers();motors_off();LH=LV=RH=RV=0;VerticalFault=0;
 }
+static void stop_flight(void) { stop_for(StopService); }
 static uint8_t neutral(void) { return abs(LH)<=10 && abs(LV)<=10 && abs(RH)<=10 && abs(RV)<=10; }
 static uint8_t zero_begin(uint8_t token, uint16_t seq) {
     if (ZeroMode == ZeroSample || ZeroMode == ZeroWrite || SavePending ||
@@ -233,11 +243,11 @@ static void consume_remote(uint32_t now) {
 #endif
     uint8_t key;
     if(MaintenanceBusy||Store_Busy) { RcPending=0;stop_flight();return; }
-    if(EmergencyPending) { zero_cancel();EmergencyPending=0;RcPending=0;stop_flight();return; }
+    if(EmergencyPending) { zero_cancel();EmergencyPending=0;RcPending=0;stop_for(StopRemote);return; }
     if(!RcPending) return;
     if(RcSeen && (uint32_t)(now-LastRcMs)>RcApplyGapMax)RcApplyGapMax=(uint32_t)(now-LastRcMs);
     LH=RcLH;LV=RcLV;RH=RcRH;RV=RcRV;key=RcKey;RcPending=0;LastRcMs=now;RcSeen=1;
-    if(key==2) { zero_cancel();stop_flight();return; }
+    if(key==2) { zero_cancel();stop_for(StopRemote);return; }
     if(ZeroMode==ZeroSample || ZeroMode==ZeroWrite) {
         if(!neutral()) zero_cancel();
         return;
@@ -250,7 +260,7 @@ static void consume_remote(uint32_t now) {
     if(VerticalFault && (abs(LV)>15||abs(RH)>15||abs(RV)>15)) VerticalFault=0;
     if(key==1 && RunState==STATE_STOP && neutral() && BatteryVoltage>FC_Parameter(14)+.05f && Sensors.imu_ready && AttitudeSeeded &&
        (FlyMode==MODE_STAB||FC_State.vertical_valid)) {
-        FC_StopMission();reset_controllers();UnderVoltageFlag=0;RunState=STATE_READY;
+        FC_StopMission();reset_controllers();UnderVoltageFlag=0;LastStop=StopNone;RunState=STATE_READY;
     }
     if(key==3) { FC_StopMission();if(FlyMode>MODE_STAB)--FlyMode;reset_controllers(); }
     if(key==4) {
@@ -293,15 +303,16 @@ static void targets(uint32_t now) {
            Bounded factory-style low-throttle fallback; pilot/STOP can override.
            This cannot guarantee a soft landing without a height reference. */
         LH=0;RollPID.Target=PitchPID.Target=0;Throttle=30;
-        if((uint32_t)(now-VerticalFaultSince)>=2000U)stop_flight();
+        if((uint32_t)(now-VerticalFaultSince)>=2000U)stop_for(StopVertical);
         return;
     }
     if(!connected || UnderVoltageFlag) {
-        FC_StopMission();LH=0;
+        if(FC_State.mission_active) FC_StopMission();
+        LH=0;
         RollPID.Target=PitchPID.Target=0;ForwardRatePID.Target=RightRatePID.Target=0;
         HeightRatePID.Target=-15;
         if(FlyMode==MODE_STAB || !FC_State.vertical_valid) { FlyMode=MODE_STAB;Throttle=30; }
-        if(!connected && FlyMode==MODE_STAB && (uint32_t)(now-LastRcMs)>=2500U)stop_flight();
+        if(!connected && FlyMode==MODE_STAB && (uint32_t)(now-LastRcMs)>=2500U)stop_for(StopRc);
         return;
     }
     if(FC_State.mission_active) {
@@ -410,11 +421,11 @@ static IRQ_STAGE void attitude_control(void) {
     float v[6];
     if(!AttitudeSeeded || !imu_mean(&AttWin,v,6)) return;
     if(!FC_Attitude(v[0],v[1],v[2],v[3],v[4],v[5],.004f)) {
-        stop_flight();
+        stop_for(StopAttitude);
         return;
     }
     Roll=FC_State.roll*RAD_TO_DEG;Pitch=FC_State.pitch*RAD_TO_DEG;Yaw=FC_State.yaw*RAD_TO_DEG;
-    if(fabsf(Roll)>70 || fabsf(Pitch)>70) { stop_flight();return; }
+    if(fabsf(Roll)>70 || fabsf(Pitch)>70) { stop_for(StopTilt);return; }
     if(RunState!=STATE_RUNNING) return;
     RollPID.Actual=Roll+RollTrim;PitchPID.Actual=Pitch+PitchTrim;YawPID.Actual=Yaw;
     if(YawPID.Target-YawPID.Actual<-180)YawPID.Actual-=360;
@@ -437,12 +448,12 @@ static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
     uint32_t now=FlightMillis;
     if(command && (ZeroMode==ZeroSample || ZeroMode==ZeroWrite))return 6;
     switch(command) {
-    case 0: zero_cancel();stop_flight();return 0;
+    case 0: zero_cancel();stop_for(StopStation);return 0;
     case 8: return zero_begin(0,sequence);
     case 1:
         if(RunState!=STATE_STOP||!RcSeen||!neutral()||(uint32_t)(now-LastRcMs)>(uint32_t)FC_Parameter(16)||
            BatteryVoltage<=FC_Parameter(14)+.05f||!AttitudeSeeded||!Sensors.imu_ready||!FC_State.vertical_valid)return 7;
-        FC_StopMission();reset_controllers();UnderVoltageFlag=0;RunState=STATE_READY;return 0;
+        FC_StopMission();reset_controllers();UnderVoltageFlag=0;LastStop=StopNone;RunState=STATE_READY;return 0;
     case 2:
         if(RunState==STATE_STOP||!ModuleExist||!neutral()||!RcSeen||(uint32_t)(now-LastRcMs)>(uint32_t)FC_Parameter(16))return 7;
         if(!FC_StartMission(now,BatteryVoltage<FC_Parameter(14)+.05f))return 7;
@@ -486,7 +497,7 @@ static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t payload[18],uint8_
     t.rc_apply_gap_max=RcSeen?RcApplyGapMax:0xffffffffUL;
     if(RcSeen && t.rc_age>t.rc_apply_gap_max)t.rc_apply_gap_max=t.rc_age;
     t.stack_free_bytes=Perf.stack_free_bytes;t.stack_size_bytes=Perf.stack_size_bytes;
-    t.resource_flags=(uint16_t)(Perf.stack_flags|(RcRxSeen?256U:0U)|(RcSeen?512U:0U));
+    t.resource_flags=(uint16_t)(Perf.stack_flags|(RcRxSeen?256U:0U)|(RcSeen?512U:0U)|((uint16_t)LastStop<<12));
     t.interval_max_cycles=Perf.interval_max_cycles;
     for(unsigned i=0;i<8;++i)t.phase_cycles[i]=Perf.phase_max_cycles[i];
     t.battery=BatteryVoltage;t.irq_cycles=Perf.last_cycles;t.irq_max_cycles=Perf.max_cycles;t.overruns=Perf.overruns;t.bus_errors=Sensors.bus_errors;
@@ -806,7 +817,7 @@ void TIM1_UP_IRQHandler(void) {
 #endif
     consume_remote(now);
     if(!FC_NavigationPoll(now)) {
-        if(RunState!=STATE_STOP)stop_flight();
+        if(RunState!=STATE_STOP)stop_for(StopNavAge);
         if(!MaintenanceBusy&&!Store_Busy){FC_ResetEstimator();AttitudeSeeded=0;}
     }
     external_tick(now);
@@ -843,7 +854,7 @@ void TIM1_UP_IRQHandler(void) {
                 imu_add(&NavWin,v,3);
             }
         }
-        if(!Sensors.imu_ready || (uint32_t)(now-Sensors.imu_ms)>20U) stop_flight();
+        if(!Sensors.imu_ready || (uint32_t)(now-Sensors.imu_ms)>20U) stop_for(StopImu);
         targets(now);RateMs=now;rate_control();
 #if !G9_BENCH_CAPTURE
         uint8_t scope=FL_ScopeGroup();
@@ -898,13 +909,16 @@ void TIM1_UP_IRQHandler(void) {
                         Sensors.shutter,dt,rate[0],rate[1],rate[2],Sensors.flow_ms);
             else FC_FlowGap();
         } else FC_FlowGap();
-        if(!FC_NavigationSubmit(now)&&RunState!=STATE_STOP)stop_flight();
-        FC_Refresh(now);
-        ForwardVel=FC_State.forward/FlowUnitToMps;RightVel=FC_State.right/FlowUnitToMps;
-        if(RunState==STATE_RUNNING && RemoteWatchDog>0) {
+        if(!FC_NavigationSubmit(now)&&RunState!=STATE_STOP)stop_for(StopNavSubmit);
+        /* MissionTick already refreshes the navigation snapshot. */
+        if(RunState==STATE_RUNNING && RemoteWatchDog>0 && FC_State.mission_active) {
             FC_MissionTick(now,.008f,BatteryVoltage<FC_Parameter(14),UnderVoltageFlag);
-            if(FC_State.stop_motors) { RunState=STATE_STOP;reset_controllers();motors_off(); }
-        } else if(FC_State.mission_active) FC_StopMission();
+            if(FC_State.stop_motors) { LastStop=StopMission;RunState=STATE_STOP;reset_controllers();motors_off(); }
+        } else {
+            FC_Refresh(now);
+            if(FC_State.mission_active) FC_StopMission();
+        }
+        ForwardVel=FC_State.forward/FlowUnitToMps;RightVel=FC_State.right/FlowUnitToMps;
         targets(now);
         if(RunState==STATE_RUNNING && FlyMode==MODE_POS && FC_State.horizontal_valid) {
             ForwardRatePID.Actual=ForwardVel;RightRatePID.Actual=RightVel;
@@ -913,7 +927,7 @@ void TIM1_UP_IRQHandler(void) {
             PitchPID.Target=-ForwardRatePID.Out;RollPID.Target=RightRatePID.Out;
         }
         if(RunState==STATE_RUNNING && HeightRatePID.Target<0 && FC_State.vertical_valid && Height<6 && fabsf(DownVel)<8) {
-            if(++landing_count>=63)stop_flight();
+            if(++landing_count>=63)stop_for(UnderVoltageFlag?StopLowLanding:(!RemoteWatchDog?StopRcLanding:StopLanding));
         } else landing_count=0;
     }
     if((uint32_t)(now-Sensors.mag_ms)>120U)MagAccepted=0;
@@ -928,6 +942,6 @@ void TIM1_UP_IRQHandler(void) {
     #endif
     Perf_End(started,phase);
     if(RunState==STATE_RUNNING && Perf.last_cycles>=72000U) {
-        if(++deadline_misses>=3U || Perf.last_cycles>=144000U)stop_flight();
+        if(++deadline_misses>=3U || Perf.last_cycles>=144000U)stop_for(StopDeadline);
     } else deadline_misses=0;
 }

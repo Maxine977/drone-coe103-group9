@@ -68,6 +68,8 @@ int main(int argc,char **argv){
     FlowVelocity flow;flow.config.rad_count=.001f;flow.config.rot_gain=1;
     FlowSample sample;sample.dx=-28;sample.dy=0;sample.quality=100;sample.observation=63;
     sample.motion=128;sample.shutter=100;sample.dt=.032f;sample.height=1;sample.tilt_cos=1;sample.range_age=0;sample.gyro=Vec3(x,y,0);
-    CHECK(flow.update(sample));CHECK(std::fabs(flow.raw.x)<.006f); // only count quantization remains
+    CHECK(flow.update(sample));
+    // Pure image rotation at the lens implies a translating IMU behind it.
+    CHECK(std::fabs(flow.raw.x+y*.012f)<.006f);
     std::printf("PASS %u gyro integration checks; %lu bytes static state\n",checks,(unsigned long)sizeof(h));return 0;
 }

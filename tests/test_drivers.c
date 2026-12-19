@@ -65,7 +65,14 @@ uint8_t GPIO_ReadInputDataBit(GPIO_TypeDef *p,uint16_t pin) { (void)p;(void)pin;
 #include "Serial.c"
 #undef fputc
 #include "NRF24L01.c"
+static uint32_t bus_cycles;
+static uint32_t test_clock(void) {
+    Perf_DelayCycles(1);
+    return bus_cycles++;
+}
+#define I2C_CYCLES test_clock
 #include "MyI2C.c"
+#undef I2C_CYCLES
 #define BusFault BusFault2
 #include "MyI2C2.c"
 #undef BusFault
@@ -214,9 +221,14 @@ static void bus_setup(unsigned fail) {
 }
 static void bus_test(void) {
     uint8_t bytes[12];unsigned i,faults=0;uint32_t old;
+    bus_setup(0);bus_cycles=0xffffffd0U;
+    MyI2C_ClearError();MyI2C_Start();
+    uint32_t start=bus_cycles;
+    assert(MyI2C_ReceiveByte()==0 && bus_cycles-start>=8U*180U);
+    stub_a.IDR|=GPIO_Pin_12;assert(MyI2C_ReceiveByte()==255);MyI2C_Stop();
     bus_setup(0);assert(SensorBus_Read(0xd6,0x35,bytes,12));assert(VL53L1_ReadMulti(0x52,0x100,bytes,12)==0);
     for(i=1;i<=125;++i) {
-        bus_setup(i);old=Sensors.bus_errors;
+        bus_setup(1+(i-1)*181);old=Sensors.bus_errors;
         uint8_t good=SensorBus_Read(0xd6,0x35,bytes,12);
         if(MyI2C_GetError()) { ++faults;assert(!good&&Sensors.bus_errors==old+1); }
         bus_setup(i);int good2=VL53L1_ReadMulti(0x52,0x100,bytes,12);

@@ -360,6 +360,8 @@ function render(){
       cell.classList.toggle('bad',/失败|过期/.test(cell.textContent));
     }
     const pairs=[['中断最大耗时',timing.isr_max_us==null?'—':timing.isr_max_us+' µs'],['超期次数',timing.overruns??'—'],['总线错误',timing.bus_errors??'—'],['请求 / 重试',`${stats.sent||0} / ${stats.retries||0}`],['坏帧 / 丢弃字节',`${stats.bad_crc||0} / ${stats.discarded||0}`],['时钟往返',stats.clock_rtt_ms==null?'—':format(stats.clock_rtt_ms,1)+' ms'],['RC 接收最大间隔',resources.rc_rx_gap_max_ms==null?'—':resources.rc_rx_gap_max_ms+' ms'],['RC 控制更新最大间隔',resources.rc_apply_gap_max_ms==null?'—':resources.rc_apply_gap_max_ms+' ms'],['栈未触及字节',resources.stack_free_bytes==null?'—':resources.stack_free_bytes+' / '+resources.stack_size_bytes]];
+    const stopCauses=['—','控制中断超时','导航数据超时','导航提交失败','IMU 未就绪或超时','姿态解算异常','倾角超过 70°','高度失效超时','遥控失联超时','已着陆','低电压着陆','失联着陆','遥控器急停','地面站急停','任务停机','维护停机'];
+    pairs.push(['最近停机原因',fresh('resources')?stopCauses[resources.flags>>>12]:'—']);
     const link=$('link-values');
     if(!link.children.length) link.innerHTML=pairs.map(([k])=>`<dt>${k}</dt><dd></dd>`).join('');
     pairs.forEach(([,v],i)=>text(link.children[2*i+1],state.source_simulation&&(i<3||i>=6)?'未做板上测量':v));

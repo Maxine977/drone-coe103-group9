@@ -1,6 +1,6 @@
 #ifndef G9_FLOW_HPP
 #define G9_FLOW_HPP
-#include "Math.hpp"
+#include "FlowGeometry.hpp"
 
 namespace g9 {
 /* Calibrated body gyro history, indexed by acquisition time. No allocation.
@@ -34,8 +34,9 @@ typedef GyroHistory<144> GyroWindow;
 typedef GyroHistory<72> BoardGyro; // 500 Hz: 142 ms of history
 
 // From the IMU to the optical centre, in metres, body axes (front/right/down).
-// Set only from a measured mounting offset, never from a turn endpoint.
-inline Vec3 flow_arm () { return Vec3 (0, 0, 0); }
+// Photo estimates for the tail board. See research/mount_geometry.py.
+inline Vec3 flow_arm () { return Vec3 (-.018f, -.0063f, .012f); }
+inline Vec3 range_arm () { return Vec3 (-.018f, .0006f, .012f); }
 
 const float FlowTiltMin = .76604444f; // cos(40 degrees), referenced to gravity
 
@@ -85,7 +86,8 @@ public:
     bool update (const FlowSample& s, float yaw = 0);
     // Quality-gated raw conversion without mixing different measurement windows.
     // Updates raw/variance/counters; does not advance the low-pass state.
-    bool convert (const FlowSample& s, const Vec3& arm = flow_arm ());
+    bool convert (const FlowSample& s, const Vec3& arm = flow_arm (),
+                  const FlowView& view = FlowView ());
 
 private:
     uint8_t streak;

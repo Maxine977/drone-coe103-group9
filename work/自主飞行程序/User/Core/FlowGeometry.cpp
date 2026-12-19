@@ -13,18 +13,25 @@ float FlowGeometryMean::err_sq (float a, float dt) const {
     return a * a * dt * dt * var_ratio / 12;
 }
 
+static int8_t pack (float v) {
+    return int8_t (v + (v < 0 ? -.5f : .5f));
+}
+
 bool FlowGeometry::push (uint32_t time, float height, float yaw, float tilt, uint32_t range_ms,
-                         bool seen) {
+                         bool seen, const FlowView& view) {
     unsigned last = head ? head - 1U : Capacity - 1U;
     if (count && int32_t (time - samples[last].time) <= 0) return false;
     uint32_t age = time - range_ms;
     bool good = finite (height) && height >= .08f && height <= 2.5f && finite (yaw) &&
-                finite (tilt) && tilt >= FlowTiltMin && tilt <= 1.001f && seen && age <= 100;
+                finite (tilt) && tilt >= FlowTiltMin && tilt <= 1.001f && seen && age <= 100 &&
+                view.dx * view.dx + view.dy * view.dy < .42f && fabsf (view.climb) <= 1.98f;
     Sample& sample = samples[head];
     sample.time = time;
-    sample.valid = good ? 1U : 0U;
-    sample.age = uint8_t (age <= 100 ? age : 255U);
+    sample.age = uint8_t (good ? age : 255U);
     if (good) {
+        sample.dx = pack (view.dx * 192);
+        sample.dy = pack (view.dy * 192);
+        sample.climb = pack (view.climb * 64);
         sin_cos (yaw, sample.y, sample.x);
         sample.x /= height;
         sample.y /= height;
@@ -53,8 +60,11 @@ bool FlowGeometry::mean (uint32_t opt_ms, uint16_t width, uint16_t delay,
     if (offset < -MaximumTailMs) return false;
     float begin = -float (width), covered = 0, ix = 0, iy = 0, energy = 0;
     unsigned age = 0;
+    // Interpolate tilt and climb at the exposure midpoint, including a held tail.
+    const Sample *a = newer, *b = newer;
+    float mix = 0;
     if (offset < 0) {
-        if (!newer->valid) return false;
+        if (newer->age == 255) return false;
         float span = -fmaxf (begin, float (offset));
         covered = span;
         ix = newer->x * span;
@@ -68,10 +78,34 @@ bool FlowGeometry::mean (uint32_t opt_ms, uint16_t width, uint16_t delay,
         index = index ? index - 1U : Capacity - 1U;
         const Sample& older = samples[index];
         int32_t left_ms = int32_t (older.time - end), right_ms = int32_t (newer->time - end);
+        if (left_ms >= 0) {
+            newer = &older;
+            continue;
+        }
+        // Regular 125 Hz bursts cover exactly one segment. No clipping
+        // or interpolation of its two endpoints is needed on this path.
+        if (right_ms == 0 && left_ms == -int32_t (width)) {
+            if (width > MaximumGapMs || older.age == 255 || newer->age == 255) return false;
+            a = &older;
+            b = newer;
+            mix = .5f;
+            age = older.age > newer->age ? older.age : newer->age;
+            float x0 = older.x, x1 = newer->x, y0 = older.y, y1 = newer->y;
+            covered = float (width);
+            ix = (x0 + x1) * covered * .5f;
+            iy = (y0 + y1) * covered * .5f;
+            energy = (x0*x0 + x0*x1 + x1*x1 + y0*y0 + y0*y1 + y1*y1) * covered / 3;
+            break;
+        }
         float left = fmaxf (begin, float (left_ms)), right = fminf (0, float (right_ms));
         if (right > left) {
             uint32_t span = newer->time - older.time;
-            if (span > MaximumGapMs || !older.valid || !newer->valid) return false;
+            if (span > MaximumGapMs || older.age == 255 || newer->age == 255) return false;
+            if (left <= begin * .5f && right >= begin * .5f) {
+                a = &older;
+                b = newer;
+                mix = (begin * .5f - float (left_ms)) / float (span);
+            }
             float u = (left - float (left_ms)) / float (span),
                   v = (right - float (left_ms)) / float (span), length = right - left;
             float x0 = older.x + (newer->x - older.x) * u, y0 = older.y + (newer->y - older.y) * u;
@@ -94,6 +128,9 @@ bool FlowGeometry::mean (uint32_t opt_ms, uint16_t width, uint16_t delay,
     if (!finite (ratio) || ratio > .1f) return false;
 
     FlowGeometryMean result;
+    result.view = FlowView ((a->dx + mix * (b->dx - a->dx)) / 192,
+                            (a->dy + mix * (b->dy - a->dy)) / 192,
+                            (a->climb + mix * (b->climb - a->climb)) / 64);
     result.cos_div_h = x;
     result.sin_div_h = y;
     result.eff_alt = 1 / sqrtf (norm2);

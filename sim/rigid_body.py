@@ -20,7 +20,11 @@ class Parameters:
     measurement_records: dict|None=None
     mass_kg: float=.055
     inertia_kg_m2: tuple=((.000025,0,0),(0,.000025,0),(0,0,.000045))
-    rotor_positions_m: tuple=((.035,-.035,0),(.035,.035,0),(-.035,-.035,0),(-.035,.035,0))
+    rotor_positions_m: tuple=((.032,-.032,0),(.032,.032,0),(-.032,-.032,0),(-.032,.032,0))
+    # FRD. Unknown mass centre assumed at the mounting centre, in the IMU plane.
+    imu_position_m: tuple=(0.,.0033,0.)
+    imu_to_flow_m: tuple=(-.018,-.0063,.012)
+    imu_to_range_m: tuple=(-.018,.0006,.012)
     reaction_signs: tuple=(1,-1,-1,1)
     thrust_coefficients: tuple=(1.4e-8,)*4 # N/(rad/s)^2
     torque_coefficients: tuple=(1.0e-10,)*4 # N m/(rad/s)^2
@@ -63,7 +67,8 @@ class Parameters:
         if signs.shape!=(4,) or not np.isin(signs,[-1,1]).all():raise ValueError('Four reaction signs required')
         allocation=np.vstack((np.ones(4),-positions[:,1],positions[:,0],signs*np.asarray(self.torque_coefficients)/self.thrust_coefficients))
         if np.linalg.matrix_rank(allocation)!=4:raise ValueError('Rotor layout cannot independently control thrust and three torques')
-        for key in ('linear_drag_kg_s','angular_drag_nms','gyro_bias_rad_s','accel_bias_g','magnetic_world'):
+        for key in ('linear_drag_kg_s','angular_drag_nms','gyro_bias_rad_s','accel_bias_g','magnetic_world',
+                    'imu_position_m','imu_to_flow_m','imu_to_range_m'):
             v=np.asarray(getattr(self,key),dtype=float)
             if v.shape!=(3,) or not np.isfinite(v).all() or ('drag' in key and np.any(v<0)):raise ValueError(f'Invalid {key}')
         for key in ('gyro_noise_rad_s','accel_noise_g','range_noise_m','baro_noise_m'):
@@ -81,6 +86,10 @@ class RigidBody:
         self.p=(parameters or Parameters()).validate()
         self.position=np.array([0.,0.,-self.p.ground_clearance_m]);self.velocity=np.zeros(3)
         self.q=from_euler(0,0,yaw);self.omega=np.zeros(3);self.rotor_speed=np.zeros(4);self.acceleration=np.zeros(3)
+        self.alpha=np.zeros(3)
+        self.imu=np.asarray(self.p.imu_position_m)
+        self.camera=self.imu+self.p.imu_to_flow_m
+        self.ranger=self.imu+self.p.imu_to_range_m
         self.J=np.asarray(self.p.inertia_kg_m2);self.invJ=np.linalg.inv(self.J);self.positions=np.asarray(self.p.rotor_positions_m)
         self.kf=np.asarray(self.p.thrust_coefficients);self.km=np.asarray(self.p.torque_coefficients)*self.p.reaction_signs
         self.motor_tau=np.asarray(self.p.motor_tau_s);self.linear_drag=np.asarray(self.p.linear_drag_kg_s);self.angular_drag=np.asarray(self.p.angular_drag_nms)
@@ -108,13 +117,32 @@ class RigidBody:
         a0=base-self.linear_drag*(self.velocity-wind)/self.p.mass_kg
         acceleration=base-self.linear_drag*(self.velocity+.5*dt*a0-wind)/self.p.mass_kg
         old_velocity=self.velocity.copy();self.position+=self.velocity*dt+.5*acceleration*dt*dt;self.velocity+=acceleration*dt
+        self.alpha=(next_omega-self.omega)/dt
         self.q=multiply(self.q,increment(middle*dt));self.q/=np.linalg.norm(self.q);self.omega=next_omega
         if self.position[2]>=-self.p.ground_clearance_m:
             if self.velocity[2]>.05:self.impacts+=1
             self.position[2]=-self.p.ground_clearance_m;self.velocity[2]=min(0.,self.velocity[2]);self.velocity[:2]*=math.exp(-40*dt)
-            self.q=from_euler(0,0,float(euler(self.q)[2]));self.omega[:]=0
+            self.q=from_euler(0,0,float(euler(self.q)[2]));self.omega[:]=0;self.alpha[:]=0
         self.acceleration=(self.velocity-old_velocity)/dt
         if not np.isfinite(np.r_[self.position,self.velocity,self.q,self.omega]).all() or np.linalg.norm(self.omega)>200:raise ValueError('Model diverged; check parameters, timestep and controller')
-    def down(self):return matrix(self.q).T@(np.array([0.,0.,G])-self.acceleration)/G
+    def down(self,rot=None):
+        """Accelerometer at the IMU, in firmware units of negative specific force/g."""
+        if rot is None:rot=matrix(self.q)
+        extra=np.cross(self.alpha,self.imu)+np.cross(self.omega,np.cross(self.omega,self.imu))
+        return rot[2]-(rot.T@self.acceleration+extra)/G
+
+    def optics(self,rot=None):
+        """Central ray above a flat floor. Return counts/s and ToF slant in m."""
+        if rot is None:rot=matrix(self.q)
+        vertical=rot[2]
+        depth=-self.position[2]-vertical@self.camera
+        height=-self.position[2]-vertical@self.ranger
+        if vertical[2]<=0 or min(depth,height)<=0:
+            return np.zeros(2),-1.
+        # Transform full velocity including climb, then add motion about the CG.
+        lens_velocity=rot.T@self.velocity+np.cross(self.omega,self.camera)
+        rotation=np.array([-self.omega[1],self.omega[0]])*self.p.flow_rotation_scale
+        rate=rotation-lens_velocity[:2]*vertical[2]/depth
+        return rate/self.p.flow_radians_per_count,height/vertical[2]
     def mechanical_energy(self):
         return .5*self.p.mass_kg*(self.velocity@self.velocity)+.5*self.omega@self.J@self.omega-self.p.mass_kg*G*self.position[2]

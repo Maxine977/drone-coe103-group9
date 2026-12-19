@@ -207,13 +207,15 @@ bool Navigation::flow_world (const Vec3& w, float variance, uint32_t now) {
     return true;
 }
 
-bool Navigation::range (float slant, float tilt, uint32_t now, float variance, bool reacquire) {
+bool Navigation::range (float slant, float tilt, uint32_t now, float variance, bool reacquire,
+                        float height_delta) {
     if (!finite (slant) || slant < .04f || slant > 4 || !finite (tilt) || tilt < .7f ||
-        tilt > 1.001f || !finite (variance) || variance <= 0 || (hasTof && now == tof_ms)) {
+        tilt > 1.001f || !finite (height_delta) || !finite (variance) || variance <= 0 ||
+        (hasTof && now == tof_ms)) {
         ++rej_range;
         return false;
     }
-    float h = slant * tilt;
+    float h = slant * tilt + height_delta;
     if ((!hasTof && !has_baro) ||
         (reacquire && (!hasTof || !fresh (now, tof_ms, 300)) &&
          (!has_ext || !fresh (now, ext_ms, 200)))) {

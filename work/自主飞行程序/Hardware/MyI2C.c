@@ -13,7 +13,7 @@ void MyI2C_W_SCL(uint8_t high) {
         while(!(GPIOA->IDR&(1UL<<11)) && limit) --limit;
         if(!limit) BusFault=1;
     }
-    /* Fast mode at 72 MHz. 180 cycles per bit, including at least 1.3 us low. */
+    /* START / STOP setup at 72 MHz. */
     Perf_DelayCycles(high ? 84U : 96U);
 }
 void MyI2C_W_SDA(uint8_t high) { GPIOA->BSRR=high?(1UL<<12):(1UL<<(12+16)); }
@@ -35,8 +35,10 @@ void MyI2C_Init(void)
 void MyI2C_Start(void)
 {
 	MyI2C_W_SDA(1);
+	Perf_DelayCycles(96U);
 	MyI2C_W_SCL(1);
 	MyI2C_W_SDA(0);
+	Perf_DelayCycles(48U);
 	MyI2C_W_SCL(0);
 }
 
@@ -45,50 +47,50 @@ void MyI2C_Stop(void)
 	/* Release both open-drain pins even after a clock-stretch timeout. */
 	if(BusFault) { GPIOA->BSRR=GPIO_Pin_11|GPIO_Pin_12;return; }
 	MyI2C_W_SDA(0);
+	Perf_DelayCycles(96U);
 	MyI2C_W_SCL(1);
 	MyI2C_W_SDA(1);
+}
+
+/* Perf_Init enables DWT at 72 MHz before the first sensor read.
+ * Count GPIO work toward the 180-cycle bit period. Preserve minimum
+ * low (1.3 us) and high (0.6 us) times even with clock stretching. */
+#ifndef I2C_CYCLES
+#define I2C_CYCLES() (*(volatile uint32_t *)0xE0001004UL)
+#endif
+static uint8_t clock_bit(uint8_t release)
+{
+    if(BusFault) return 1;
+    /* Entry and exit with SCL low, including the first bit after START. */
+    uint32_t start=I2C_CYCLES();
+    MyI2C_W_SDA(release);
+    while((uint32_t)(I2C_CYCLES()-start)<96U) {}
+    GPIOA->BSRR=GPIO_Pin_11;
+    uint32_t limit=720;
+    while(!(GPIOA->IDR & GPIO_Pin_11) && limit) --limit;
+    if(!limit) { BusFault=1;return 1; }
+    uint32_t high=I2C_CYCLES();
+    while((uint32_t)(I2C_CYCLES()-high)<48U) {}
+    while((uint32_t)(I2C_CYCLES()-start)<180U) {}
+    uint8_t sample=MyI2C_R_SDA();
+    GPIOA->BSRR=1UL<<(11+16);
+    return sample;
 }
 
 void MyI2C_SendByte(uint8_t Byte)
 {
-	uint8_t i;
-	for (i = 0; i < 8; i ++)
-	{
-		MyI2C_W_SDA(!!(Byte & (0x80 >> i)));
-		MyI2C_W_SCL(1);
-		MyI2C_W_SCL(0);
-	}
+    for(uint8_t mask=0x80;mask;mask>>=1) clock_bit(Byte & mask);
 }
 
 uint8_t MyI2C_ReceiveByte(void)
 {
-	uint8_t i, Byte = 0x00;
-	MyI2C_W_SDA(1);
-	for (i = 0; i < 8; i ++)
-	{
-		MyI2C_W_SCL(1);
-		if (MyI2C_R_SDA()){Byte |= (0x80 >> i);}
-		MyI2C_W_SCL(0);
-	}
-	return Byte;
+    uint8_t data=0;
+    for(unsigned i=0;i<8;++i) data=(uint8_t)((data<<1)|clock_bit(1));
+    return data;
 }
 
-void MyI2C_SendAck(uint8_t AckBit)
-{
-	MyI2C_W_SDA(AckBit);
-	MyI2C_W_SCL(1);
-	MyI2C_W_SCL(0);
-}
-
-uint8_t MyI2C_ReceiveAck(void)
-{
-	uint8_t AckBit;
-	MyI2C_W_SDA(1);
-	MyI2C_W_SCL(1);
-	AckBit = MyI2C_R_SDA();
-	MyI2C_W_SCL(0);
-	return BusFault?1:AckBit;
-}
+void MyI2C_SendAck(uint8_t AckBit) { clock_bit(AckBit); }
+uint8_t MyI2C_ReceiveAck(void) { return clock_bit(1); }
 
 void MyI2C_WriteReg(uint8_t SlaveAddress, uint8_t RegAddress, uint8_t Data)
 {

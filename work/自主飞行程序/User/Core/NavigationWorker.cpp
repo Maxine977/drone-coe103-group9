@@ -12,7 +12,8 @@ bool NavigationWorker::Config::valid () const {
 
 NavigationWorker::Frame::Frame ()
     : time (0), range_ms (0), baro_ms (0), ext_ms (0), ext_token (0), world_down (0, 0, 1), yaw (0),
-      tilt (1), slant (0), range_tilt (1), barometer (0), ext_var (.01f), optical (), opt_span (8),
+      tilt (1), slant (0), range_tilt (1), down_x (0), down_y (0), range_delta (0),
+      barometer (0), ext_var (.01f), optical (), opt_span (8),
       flags (0) {
 }
 
@@ -180,7 +181,8 @@ void NavigationWorker::predict () {
     }
     if (!delayed.predict (work.time, -gravity * world.x, -gravity * world.y, nav.flow_alt (height.position),
                           work.yaw, work.tilt, nav.tof_ms, nav.hasTof,
-                          (work.flags & Stopped) && nav.unaided (work.time)))
+                          (work.flags & Stopped) && nav.unaided (work.time),
+                          FlowView (work.down_x, work.down_y, height.velocity)))
         return;
     nav.height = height;
     sync_xy ();
@@ -261,7 +263,8 @@ NavigationWorker::Phase NavigationWorker::step () {
     case Vertical:
         if (work.flags & Range)
             result.range_res = nav.range (work.slant, work.range_tilt, work.range_ms, RangeVar,
-                                          (work.flags & StableRange) && (work.flags & Stopped)) ? 1 : 0;
+                                          (work.flags & StableRange) && (work.flags & Stopped),
+                                          work.range_delta) ? 1 : 0;
         if (work.flags & Barometer)
             result.baro_res = nav.barometer (work.barometer, work.baro_ms) ? 1 : 0;
         stage = Predict;

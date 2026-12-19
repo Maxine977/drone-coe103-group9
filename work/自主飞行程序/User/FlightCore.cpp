@@ -402,13 +402,16 @@ uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
 }
 
 uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t stopped) {
+    const Vec3 d = att.q.down_body ();
     if (worker_on ()) {
         if (has_pred && int32_t (now - pred_ms) <= 0) return 0;
         if (stopped) nav_frm.flags |= NavigationWorker::Stopped;
         nav_frm.time = now;
         nav_frm.world_down = att.q.rotate (Vec3 (ax, ay, az));
         nav_frm.yaw = FC_State.yaw;
-        nav_frm.tilt = att.q.down_body ().z;
+        nav_frm.tilt = d.z;
+        nav_frm.down_x = d.x;
+        nav_frm.down_y = d.y;
         has_pred = true;
         pred_ms = now;
         frm_ready = true;
@@ -440,7 +443,7 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
             ok = nav.predict (att.q, down, dt);
         }
         flow_geom.push (now, nav.flow_alt (nav.height.position), FC_State.yaw,
-                        att.q.down_body ().z, nav.tof_ms, ok && nav.hasTof);
+                        d.z, nav.tof_ms, ok && nav.hasTof, FlowView (d.x, d.y, nav.height.velocity));
         return ok;
     }
 #if G9_SYNCHRONOUS_DELAYED
@@ -458,8 +461,8 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
         return 0;
     }
     if (!delayed.predict (now, -gravity * world.x, -gravity * world.y, nav.flow_alt (height.position),
-                          FC_State.yaw, att.q.down_body ().z, nav.tof_ms, nav.hasTof,
-                          stopped && nav.unaided (now)))
+                          FC_State.yaw, d.z, nav.tof_ms, nav.hasTof,
+                          stopped && nav.unaided (now), FlowView (d.x, d.y, height.velocity)))
         return 0;
     nav.height = height;
     sync_xy ();
@@ -474,15 +477,19 @@ uint8_t FC_Range (float slant, uint32_t now) {
 }
 
 uint8_t FC_BoardRange (float slant, uint32_t now, uint8_t stable) {
+    // Keep the existing level datum, compensating only attitude-dependent motion.
+    const Vec3 d = att.q.down_body ();
+    float delta = d.dot (range_arm ()) - range_arm ().z;
     if (worker_on ()) {
         if (stable) nav_frm.flags |= NavigationWorker::StableRange;
         nav_frm.slant = slant + FC_Parameter (17);
-        nav_frm.range_tilt = att.q.down_body ().z;
+        nav_frm.range_tilt = d.z;
+        nav_frm.range_delta = delta;
         nav_frm.range_ms = now;
         nav_frm.flags |= NavigationWorker::Range;
         return 1;
     }
-    return nav.range (slant + FC_Parameter (17), att.q.down_body ().z, now, RangeVar, stable) ? 1U : 0U;
+    return nav.range (slant + FC_Parameter (17), d.z, now, RangeVar, stable, delta) ? 1U : 0U;
 }
 
 uint8_t FC_Barometer (float h, uint32_t now) {
@@ -577,7 +584,9 @@ uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t m
 #if G9_SYNCHRONOUS_DELAYED
     } else if (!has_pred && !lag) {
         s.height = nav.flow_alt (nav.height.position);
-        s.tilt_cos = att.q.down_body ().z;
+        Vec3 d = att.q.down_body ();
+        s.tilt_cos = d.z;
+        geom.view = FlowView (d.x, d.y, nav.height.velocity);
         s.range_age = nav.hasTof ? float (uint32_t (now - nav.tof_ms)) * .001f : 1.0e6f;
         // Untimed FC_Predict callers supply only the current pose.
         sin_cos (FC_State.yaw, geom.sin_div_h, geom.cos_div_h);

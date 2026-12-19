@@ -109,7 +109,7 @@ static void flow_model() {
     CHECK(!f.convert(s));
 
     FlowStream stream;
-    FlowGeometryMean geom={1,0,1,0,0};
+    FlowGeometryMean geom={1,0,1,0,0,FlowView()};
     s.gyro.z=0; s.dx=-1; s.dy=0;
     CHECK(stream.ingest(s,geom,8));
     float step=stream.config.rad_count/s.dt;
@@ -143,7 +143,56 @@ static void gyro_pipeline() {
     CHECK(!FC_FlowGyro(215,8,&x,&y,&z));
 }
 
+static void mounted_optics() {
+    using namespace g9;
+    // Construct synthetic counts with an independent 3-D rotation. Forward,
+    // right and climb are IMU velocity components in the heading frame.
+    FlowVelocity f;
+    f.config.rad_count=.00001f;
+    for(int sign=-1;sign<=1;sign+=2) {
+        float roll=sign*.46f, pitch=-.27f;
+        float sr=sinf(roll),cr=cosf(roll),sp=sinf(pitch),cp=cosf(pitch);
+        Vec3 d(-sp,sr*cp,cr*cp);
+        float depth=(.6f+.012f-(-.018f*d.x-.0063f*d.y+.012f*d.z))/d.z;
+        for(int moving=0;moving<=1;++moving) {
+            float x=.31f*moving,y=-.22f*moving,up=.37f*moving;
+            float p=sign*1.1f,q=-.42f,r=.7f;
+            float bx=cp*x+sp*up+q*.012f+r*.0063f;
+            float by=sr*sp*x+cr*y-sr*cp*up-r*.018f-p*.012f;
+            FlowSample s;
+            s.quality=100;s.observation=63;s.motion=128;s.shutter=100;
+            s.dt=.008f;s.height=.6f;s.tilt_cos=d.z;s.range_age=.01f;s.gyro=Vec3(p,q,r);
+            s.dx=(int16_t)roundf((-bx/depth-q*f.config.rot_gain)*s.dt/f.config.rad_count);
+            s.dy=(int16_t)roundf((-by/depth+p*f.config.rot_gain)*s.dt/f.config.rad_count);
+            CHECK(f.convert(s,flow_arm(),FlowView(d.x,d.y,up)));
+            CHECK(fabsf(f.raw.x-x)<.0006f && fabsf(f.raw.y-y)<.0006f);
+        }
+    }
+    FlowGeometry history;
+    FlowGeometryMean mean;
+    for(unsigned t=0;t<=64;t+=8)
+        CHECK(history.push(t,.6f,0,.9f,t,true,FlowView(0,t<24?.25f:-.25f,.5f)));
+    CHECK(history.mean(64,8,48,mean));
+    CHECK(mean.view.dy==.25f && mean.view.climb==.5f);
+    CHECK(history.mean(64,8,40,mean) && mean.view.dy==0);
+    CHECK(history.mean(64,8,0,mean) && mean.view.dy==-.25f);
+    CHECK(!history.push(72,.6f,0,1,72,true,FlowView(0,0,NAN)));
+    CHECK(!history.mean(72,8,0,mean));
+    // One linear segment and the same trajectory split at its midpoint.
+    FlowGeometry whole, split;
+    for(unsigned t=0;t<=8;t+=4) {
+        float h=1.f/(1.f+t*.0625f);
+        FlowView view(0,t/32.f,t/16.f);
+        CHECK(split.push(t,h,0,1,0,true,view));
+        if(t!=4) CHECK(whole.push(t,h,0,1,0,true,view));
+    }
+    FlowGeometryMean ref;
+    CHECK(whole.mean(8,8,0,mean) && split.mean(8,8,0,ref));
+    CHECK(fabsf(mean.eff_alt-ref.eff_alt)<1e-6f && fabsf(mean.var_ratio-ref.var_ratio)<1e-6f);
+    CHECK(mean.view.dy==ref.view.dy && mean.view.climb==ref.view.climb && mean.range_age==ref.range_age);
+}
 int main() {
+    mounted_optics();
     flow_model();gyro_pipeline();
     flow_trust();stop_without_fix();flow_quality();flow_frame_invariance();flow_rotating_basis();
     FC_Init();FC_SeedAttitude(0,0,1,0);

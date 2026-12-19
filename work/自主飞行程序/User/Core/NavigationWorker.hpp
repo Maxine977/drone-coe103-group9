@@ -39,6 +39,7 @@ public:
         Vec3 world_down; // -specific force/g rotated at capture
         Vec3 ext_pos;
         float yaw, tilt, slant, range_tilt; // slant includes the calibrated offset
+        float down_x, down_y, range_delta;
         float barometer, ext_var;
         FlowSample optical; // gyro already aligned over the image window
         uint16_t opt_span;

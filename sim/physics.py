@@ -35,6 +35,7 @@ class Board:
         if not self.lib.Board_Init():raise RuntimeError('Board main static state requires a fresh process per simulation')
         self.lib.Board_Step.argtypes=[C.c_uint32,C.POINTER(C.c_float),C.c_uint32,C.POINTER(C.c_float)];self.lib.Board_Step.restype=C.c_int
         self.lib.Board_Command.argtypes=[C.c_uint8];self.lib.Board_Command.restype=C.c_int
+        self.lib.Board_Mode.restype=C.c_int
         self.lib.Board_Remote.argtypes=[C.c_int8,C.c_int8,C.c_int8,C.c_uint8]
         self.lib.Board_Plan.argtypes=[C.POINTER(Plan)];self.lib.Board_Plan.restype=C.c_int
         self.lib.Board_Parameter.argtypes=[C.c_uint16,C.c_float];self.lib.Board_Parameter.restype=C.c_int
@@ -62,6 +63,30 @@ class Board:
         if not self.lib.Board_Step(now,self.input,missing,self.output):raise ValueError('Board boundary rejected step')
         return np.array(self.output)
 
+class Sensors:
+    """One millisecond of sensor motion. Only hardware reads consume flow counts."""
+    def __init__(self,parameters,seed):
+        self.rng=np.random.default_rng(seed)
+        self.flow=np.zeros(2)
+        self.delayed=deque(maxlen=parameters.flow_delay_ms+1)
+
+    def step(self,board,plant,tick,voltage,missing=0):
+        p=plant.p
+        rot=matrix(plant.q)
+        rate,slant=plant.optics(rot)
+        self.delayed.append(rate)
+        self.flow+=self.delayed[0]*.001
+        counts=np.clip(np.trunc(self.flow),-32768,32767)
+        down=plant.down(rot)+p.accel_bias_g+self.rng.normal(0,p.accel_noise_g,3)
+        gyro=plant.omega+p.gyro_bias_rad_s+self.rng.normal(0,p.gyro_noise_rad_s,3)
+        slant+=self.rng.normal(0,p.range_noise_m)
+        pressure=101325*(1-(-plant.position[2]+self.rng.normal(0,p.baro_noise_m))/44330)**5.255
+        mag=rot.T@np.asarray(p.magnetic_world)
+        out=board.step(tick,[*down,*gyro,slant,pressure,voltage,*counts,*mag,100],missing)
+        if out[33]:self.flow-=counts
+        return out
+
+
 def run(parameters,output,*,seconds=160.,side=5.,height=.477,yaw=0.,seed=9,fault='none',fault_at=20.,patch=None,external=None,navigation_trace=False):
     if not 3<seconds<=600 or not .05<=side<=10 or not .12<=height<=2:raise ValueError('Scenario outside supported domain')
     if fault not in ('none','flow','range','barometer','vertical','imu','rc','battery','manual','motor'):raise ValueError('Unknown fault')
@@ -70,8 +95,7 @@ def run(parameters,output,*,seconds=160.,side=5.,height=.477,yaw=0.,seed=9,fault
     parameters.validate();plant=RigidBody(parameters,yaw);board=Board();board.configure(side,height,patch=patch)
     # Six-axis firmware seeds yaw=0. Its field x axis is the initial body heading.
     field_rotation=np.array([[math.cos(yaw),math.sin(yaw)],[-math.sin(yaw),math.cos(yaw)]])
-    rng=np.random.default_rng(seed);output=Path(output);output.mkdir(parents=True,exist_ok=True)
-    flow=np.zeros(2);delayed=deque(maxlen=parameters.flow_delay_ms+1);rot=matrix(plant.q)
+    sensors=Sensors(parameters,seed);output=Path(output);output.mkdir(parents=True,exist_ok=True)
     pwm=np.zeros(4);started=False;mission_was_active=False;peak_tilt=0.;peak_speed=0.;saturated=0;states=set();reason=0;out=np.zeros(40)
     started_host=time.perf_counter();trace=output/'trajectory.csv';stop_cause='duration limit';sensor_misses=0;board_stop_ms=None
     columns=['t','x','y','z','vx','vy','vz','roll','pitch','yaw','est_x','est_y','est_z','est_vx','est_vy','est_vz',
@@ -88,26 +112,14 @@ def run(parameters,output,*,seconds=160.,side=5.,height=.477,yaw=0.,seed=9,fault
             now=tick/1000;injected=now>=fault_at;voltage=2.7 if fault=='battery' and injected else parameters.nominal_voltage
             actual_pwm=pwm.copy()
             if fault=='motor' and injected:actual_pwm[0]=0
-            plant.step(actual_pwm,.001,voltage);rot=matrix(plant.q);angles=euler(plant.q)
-            body_xy=np.array([[math.cos(angles[2]),math.sin(angles[2])],[-math.sin(angles[2]),math.cos(angles[2])]])@plant.velocity[:2]
-            h=max(-plant.position[2],.04)
-            image_rate=np.array([-body_xy[0]/h-plant.omega[1]*parameters.flow_rotation_scale,
-                                 -body_xy[1]/h+plant.omega[0]*parameters.flow_rotation_scale])/parameters.flow_radians_per_count
-            delayed.append(image_rate);flow+=delayed[0]*.001
-            counts=np.trunc(flow).astype(int);counts=np.clip(counts,-32768,32767)
-            down=plant.down()+parameters.accel_bias_g+rng.normal(0,parameters.accel_noise_g,3)
-            gyro=plant.omega+parameters.gyro_bias_rad_s+rng.normal(0,parameters.gyro_noise_rad_s,3)
-            slant=h/max(rot[2,2],.1)+rng.normal(0,parameters.range_noise_m)
-            pressure=101325*(1-(h+rng.normal(0,parameters.baro_noise_m))/44330)**5.255
-            mag=rot.T@np.asarray(parameters.magnetic_world)
+            plant.step(actual_pwm,.001,voltage);angles=euler(plant.q)
             missing=0
             if injected:missing={'imu':1,'range':2,'barometer':4,'vertical':6,'flow':8}.get(fault,0)
             if tick%20==0 and not (fault=='rc' and injected):board.lib.Board_Remote(0,30 if fault=='manual' and injected else 0,0,0)
             if reference:reference.before(tick,[*(field_rotation@plant.position[:2]),-plant.position[2]])
-            out=board.step(tick,[*down,*gyro,slant,pressure,voltage,*counts,*mag,100],missing)
+            out=sensors.step(board,plant,tick,voltage,missing)
             if navigation:navigation.after(tick)
             if reference:reference.after(tick)
-            if out[33]:flow-=counts
             pwm=out[4:8];phase=int(out[1]);states.add(phase)
             if tick==2000:
                 if board.lib.Board_Command(1)!=0 or board.lib.Board_Command(2)!=0:raise RuntimeError('Actual main refused to arm/start after sensor settling')
@@ -144,7 +156,7 @@ def run(parameters,output,*,seconds=160.,side=5.,height=.477,yaw=0.,seed=9,fault
         trace_sha256=hashlib.sha256(trace.read_bytes()).hexdigest(),
         truth_frame='field x is initial body heading; output z is height UP; internal plant uses NED/FRD',
         limitations=['Hypothetical parameters; not proof of real flight stability','Support plane does not model tipping, bounce or ground effect',
-                     'Optical-flow projection is a small-tilt planar approximation','No peripheral/electrical timing or RC/RF collision model',
+                     'Central optical ray over flat ground, empirical rotation scale, no texture or lens distortion','No peripheral/electrical timing or RC/RF collision model',
                      'Board STOP event is not a guaranteed physical landing'])
     (output/'report.json').write_text(json.dumps(report,indent=2,ensure_ascii=False,allow_nan=False),encoding='utf-8')
     return report

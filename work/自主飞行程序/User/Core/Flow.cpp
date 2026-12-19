@@ -68,14 +68,16 @@ template <unsigned N> bool GyroHistory<N>::mean (uint32_t opt_ms, float win_ms, 
 template class GyroHistory<144>;
 template class GyroHistory<72>;
 
-bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm) {
+bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView& view) {
     unsigned mode = s.observation >> 6;
     const uint8_t min_qual[3] = {0x19, 0x46, 0x55};
     const uint32_t max_shut[3] = {0xff80, 0xff80, 0x025998};
     float spin2 = s.gyro.dot (s.gyro);
     bool bad = mode >= 3 || (s.observation & 0x3f) != 0x3f || (s.motion & 1) != 0;
     if (mode < 3 && s.quality < min_qual[mode] && s.shutter >= max_shut[mode]) bad = true;
-    if (bad || s.quality < config.min_qual || s.dx == 32767 || s.dx == -32768 || s.dy == 32767 ||
+    float cos2 = 1 - view.dx * view.dx - view.dy * view.dy;
+    if (bad || !(cos2 > .57f) || !finite (view.climb) || !arm.valid () ||
+        s.quality < config.min_qual || s.dx == 32767 || s.dx == -32768 || s.dy == 32767 ||
         s.dy == -32768 || !finite (s.dt) || s.dt < .002f || s.dt > .05f || !finite (s.height) ||
         s.height < config.min_alt || s.height > config.max_alt || !finite (s.tilt_cos) ||
         s.tilt_cos < FlowTiltMin || s.tilt_cos > 1.001f || !finite (s.range_age) || s.range_age < 0 ||
@@ -89,14 +91,19 @@ bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm) {
     // The factory's sensor axes and empirical rotation scale are preserved as defaults.
     // No-motion with healthy texture is a valid zero increment; it is not data loss.
     float dx = (s.motion & 0x80) ? float (s.dx) : 0, dy = (s.motion & 0x80) ? float (s.dy) : 0;
-    raw = Vec3 ((-dx * config.rad_count / s.dt - s.gyro.y * config.rot_gain) * s.height,
-                (-dy * config.rad_count / s.dt + s.gyro.x * config.rot_gain) * s.height, 0);
-    // v_camera = v_imu + omega x r. Camera rotation about its own
-    // optical centre is already removed by the roll/pitch terms above.
+    // Image-centre depth on a horizontal plane. Height uses the level range
+    // datum. The two windows are at the same nominal height.
+    float ct = sqrtf (1 - view.dx * view.dx), dz = sqrtf (cos2);
+    float depth = (s.height + arm.z - Vec3 (view.dx, view.dy, dz).dot (arm)) / dz;
+    // Remove image rotation, then the velocity of the optical centre about
+    // the IMU. The measured axes are tilted, not horizontal heading axes.
     Vec3 offset = s.gyro.cross (arm);
-    raw.x -= offset.x;
-    raw.y -= offset.y;
-    if (raw.dot (raw) > 9) {
+    float bx = (-dx * config.rad_count / s.dt - s.gyro.y * config.rot_gain) * depth - offset.x;
+    float by = (-dy * config.rad_count / s.dt + s.gyro.x * config.rot_gain) * depth - offset.y;
+    raw.x = (bx + view.dx * view.climb) / ct;
+    raw.y = ((by + view.dy * view.climb) * ct + view.dx * view.dy * raw.x) / dz;
+    raw.z = 0;
+    if (!(depth > 0) || !(raw.dot (raw) <= 9)) {
         ++rejected;
         gap ();
         return false;
@@ -143,7 +150,7 @@ bool FlowVelocity::update (const FlowSample& s, float yaw) {
 bool FlowStream::ingest (const FlowSample& s, const FlowGeometryMean& geom, uint32_t stamp) {
     if (primed && (stamp - last_ms != 8U || s.dt != .008f)) gap ();
     last_ms = stamp;
-    if (!convert (s)) return false;
+    if (!convert (s, flow_arm (), geom.view)) return false;
     Vec3 world = geom.world (raw);
 
     // One increment is the difference of two rounded endpoints. Its raw

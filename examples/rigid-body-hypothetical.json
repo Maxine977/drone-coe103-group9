@@ -1,7 +1,12 @@
 {
   "schema": "g9.rigid_body.v1",
   "provenance": "hypothetical demonstration; not identified hardware",
-  "measurement_records": null,
+  "measurement_records": {
+    "geometry": "2026-12-19 photo estimates, see research/mount_geometry.py. CG assumed at board centre in IMU plane. Ground clearance is a simulation fixture."
+  },
+  "imu_position_m": [0, 0.0033, 0],
+  "imu_to_flow_m": [-0.018, -0.0063, 0.012],
+  "imu_to_range_m": [-0.018, 0.0006, 0.012],
   "mass_kg": 0.055,
   "inertia_kg_m2": [
     [
@@ -22,23 +27,23 @@
   ],
   "rotor_positions_m": [
     [
-      0.035,
-      -0.035,
+      0.032,
+      -0.032,
       0
     ],
     [
-      0.035,
-      0.035,
+      0.032,
+      0.032,
       0
     ],
     [
-      -0.035,
-      -0.035,
+      -0.032,
+      -0.032,
       0
     ],
     [
-      -0.035,
-      0.035,
+      -0.032,
+      0.032,
       0
     ]
   ],

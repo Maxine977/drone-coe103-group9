@@ -60,7 +60,7 @@ struct Navigation {
     bool flow_world (const Vec3& w, float variance, uint32_t now);
     bool flow (const Vec3& body_vel, float yaw, float variance, uint32_t now);
     bool range (float slant, float tilt_cos, uint32_t now, float variance = RangeVar,
-                bool reacquire = false);
+                bool reacquire = false, float height_delta = 0);
     bool barometer (float rel_alt, uint32_t now, float variance = BaroVar);
     bool external (const Vec3& position, float variance, uint32_t sample, uint32_t now);
     // A disarmed board has no useful inertial track once both aids expire.

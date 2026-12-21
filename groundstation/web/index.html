@@ -76,13 +76,16 @@
 <button id="set-faults">应用故障</button></details></section>
 <section data-view="mission" hidden>
 <div class="grid mission-grid">
-<article class="panel"><h2>航线设置</h2><p>坐标 x/y 相对起飞点，高度相对地面，单位为米。最后一个航点后返航降落。</p>
+<article class="panel"><h2>航线设置</h2><p>坐标 x/y 相对起飞点，单位为米。末点后直线返航，请将末点设在原点，避开中央障碍。低电压时就地降落。</p>
+<p id="auto-height">自主测高优先级待读取</p>
+<div class="controls"><button disabled data-command="9">激光优先</button><button disabled data-command="10">气压优先</button></div>
+<p>仅停机时可切换，重启恢复激光优先。气压高度相对起飞点，激光高度相对下方表面。</p>
 <div class="form-grid" id="mission-fields"></div>
 <div class="controls">
 <button id="mission-read">从飞控读取</button>
 <button id="mission-upload" class="primary">上传并校验</button>
 <button id="mission-export">导出 JSON</button>
-<label class="file-button">导入 JSON<input type="file" id="mission-import" accept=".json"></label></div><p id="mission-result">默认 5 m 正方形，0.477 m 高度，0.2 m/s。</p></article>
+<label class="file-button">导入 JSON<input type="file" id="mission-import" accept=".json"></label></div><p id="mission-result">默认 X 5 m × Y 4 m 矩形，0.477 m 高度，0.2 m/s。</p></article>
 <article class="panel">
 <div class="panel-head"><h2>航点</h2>
 <button id="waypoint-add">添加航点</button></div>

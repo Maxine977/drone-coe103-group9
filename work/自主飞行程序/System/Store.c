@@ -7,7 +7,7 @@
 #define PAGE_B 0x0800FC00UL
 uint16_t Store_Data[CJ_LEGACY_WORDS];
 volatile uint8_t Store_Busy;
-extern volatile uint8_t RunState;
+extern uint8_t Flight_Stopped(void);
 static uint8_t record[CJ_RECORD_SIZE],configuration[FC_CONFIG_BYTES];
 static const uint8_t *page(uint32_t address) { return (const uint8_t *)address; }
 void Store_Init(void) {
@@ -25,7 +25,7 @@ void Store_Init(void) {
 uint8_t Store_SaveChecked(void) {
     uint32_t mask=__get_PRIMASK(),address,generation=1;int chosen;uint8_t ok=1;
     __disable_irq();
-    if(RunState!=0||Store_Busy) { __set_PRIMASK(mask);return 0; }
+    if(!Flight_Stopped()||Store_Busy) { __set_PRIMASK(mask);return 0; }
     Store_Busy=1;__set_PRIMASK(mask);
     chosen=CJ_Choose(page(PAGE_A),page(PAGE_B));
     address=chosen==0?PAGE_B:PAGE_A;

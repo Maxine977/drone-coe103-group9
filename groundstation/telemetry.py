@@ -56,6 +56,10 @@ GROUPS = {
          (u('flow_interval_ms'),u('imu_misses'),u('flow_resyncs'))),
     49: ('phases', tuple(u(f'phase_{n}_max_us') for n in range(8)) + (u('isr_interval_max_us'),)),
     52: ('position_control', tuple(i(n,1000) for n in ('x_m','y_m','height_m','target_x_m','target_y_m','target_height_m','forward_mps','right_mps','climb_mps'))),
+    60: ('flight', tuple(raw(n, 'B') for n in
+         ('schema','phase','selected_mode','effective_mode','cause','stop_code','transitions','control')) +
+         (raw('phase_since_ms','I'),) + tuple(raw(n,'b') for n in ('lh','lv','rh','rv')) +
+         (raw('collective_percent','B'),raw('mission_state','B'))),
     59: ('zero_health', (i('roll_trim_deg',100), i('pitch_trim_deg',100),
                          raw('ax_offset','h'), raw('ay_offset','h'), raw('az_offset','h'), raw('gz_offset','h'),
                          raw('zero_count','H'), raw('zero_mode','B'), raw('zero_reason','B'), raw('zero_detail','h'))),
@@ -69,6 +73,8 @@ MISSION_STATES = ('IDLE','TAKEOFF','TRACK','DWELL','LAND','DONE','FAULT','RETURN
 def decode(frame: Frame) -> dict:
     if frame.kind not in (TELEMETRY,STREAM) or frame.type not in GROUPS or len(frame.payload) != 18:
         raise ValueError('Unknown telemetry group or invalid length')
+    if frame.type == 60 and frame.payload[0] != 1:
+        raise ValueError('Unsupported flight status schema')
     name, fields = GROUPS[frame.type]
     values, offset = {}, 0
     for field in fields:

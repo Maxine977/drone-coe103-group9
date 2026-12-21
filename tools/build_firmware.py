@@ -39,6 +39,7 @@ def main() -> int:
     target = parser.add_mutually_exclusive_group()
     target.add_argument('--remote', action='store_true', help='paired STM32 handheld controller')
     target.add_argument('--bench-capture', action='store_true', help='motors-disabled 921600-baud wired capture image, separate output directory')
+    target.add_argument('--research-nav', action='store_true', help='flight image for the delayed navigation worker')
     optimization=parser.add_mutually_exclusive_group()
     optimization.add_argument('--lto', dest='lto', action='store_true', help='AC6 link-time optimization (default, required for flight Flash budget)')
     optimization.add_argument('--no-lto', dest='lto', action='store_false', help='diagnostic build only; flight image may exceed reserved Flash')
@@ -46,7 +47,7 @@ def main() -> int:
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
-    folder=('build/remote' if args.remote else 'build/bench-capture' if args.bench_capture else 'build/firmware')+('-lto' if args.lto else '-no-lto')
+    folder=('build/remote' if args.remote else 'build/bench-capture' if args.bench_capture else 'build/research-nav' if args.research_nav else 'build/firmware')+('-lto' if args.lto else '-no-lto')
     out = (args.output or ROOT / folder).resolve()
     out.mkdir(parents=True, exist_ok=True)
     # Only a completed build may advertise a verified manifest.
@@ -79,6 +80,10 @@ def main() -> int:
     manifest = {str(p): hashlib.sha256((stage / p).read_bytes()).hexdigest() for p in sources}
     headers = {str(p.relative_to(stage)):hashlib.sha256(p.read_bytes()).hexdigest() for p in stage.rglob('*') if p.suffix in ('.h','.hpp')}
     definitions = [] if args.remote else ['-DG9_BENCH_CAPTURE=1'] if args.bench_capture else ['-DG9_SYNCHRONOUS_DELAYED=0']
+    if not (args.remote or args.bench_capture or args.research_nav):
+        definitions.append('-DG9_COMPACT_NAV=1')
+    elif args.research_nav:
+        definitions.append('-DG9_DELAYED_NAV=1')
     log_path = out / 'build.log'
     # AC6 LTO can fail to reopen temporary objects under a non-ASCII user profile.
     env = os.environ.copy()
@@ -140,9 +145,14 @@ def main() -> int:
         image_validation=verify_files(image.with_suffix('.bin'),map_path,stage/'Start/startup_stm32f10x_md.s',
                                       **({'active_irqs':('TIM1_UP_IRQHandler',)} if args.remote else {}))
         sizes = run([convert, '--text', '-z', str(image)])
+        used = image.with_suffix('.bin').stat().st_size
+        reserve = 0xf800 - used
+        print(f'Flash {used}/63488 bytes, {reserve} bytes free before parameter journal')
         (out/'manifest.json').write_text(json.dumps({'compiler': version, 'sources_sha256': manifest,'headers_sha256':headers,
             'optimization':dict(compile='-Oz -fno-math-errno -fno-unroll-loops',lto=args.lto,fast_math=False,jobs=args.jobs),
             'objects_sha256':{Path(p).name:hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in objects},
+            'flash':dict(used_bytes=used, free_bytes=reserve, code_limit=0x0800F800),
+            'navigation_profile':'delayed' if args.research_nav else 'synchronous' if not (args.remote or args.bench_capture) else None,
             'build_mode':'remote' if args.remote else 'bench_capture_motors_disabled' if args.bench_capture else 'flight','definitions':definitions,
             'capture_format':dict(magic='G9CP',version=2,packet_bytes=96,baud=921600,snapshot_hz=500) if args.bench_capture else None,
             'scatter_sha256':hashlib.sha256(scatter.read_bytes()).hexdigest(),

@@ -15,6 +15,10 @@ targets.append(remote)
 for target,name in [(t,'Drone'),(remote,'Remote')]:
     for k,v in {'TargetName':name,'OutputDirectory':'.\\Objects\\'+name+'\\','ListingPath':'.\\Listings\\'+name+'\\','OutputName':name,'CreateHexFile':'1','umfTarg':'0','ScatterFile':'.\\stm32f103c8.sct','v6Lang':'3','v6LangP':'1','Optim':'1','wLevel':'1','BrowseInformation':'0'}.items():
         target.find('.//'+k).text=v
+    if name=='Drone':
+        defines=target.find('.//Cads/VariousControls/Define')
+        if 'G9_COMPACT_NAV=' not in defines.text:
+            defines.text+=',G9_COMPACT_NAV=1'
     files=target.find('Groups')
     rows=[Path(f.text.replace('\\','/')) for f in files.iter('FilePath')]
     if name=='Remote':
@@ -51,3 +55,13 @@ for target in targets:
     nodes.clear()
     nodes.append(copy.deepcopy(target))
     other.write(base/(target.find('TargetName').text+'.uvprojx'),encoding='UTF-8',xml_declaration=True)
+    if target.find('TargetName').text=='Drone':
+        research=other.find('Targets/Target')
+        research.find('TargetName').text='ResearchNav'
+        research.find('.//OutputName').text='ResearchNav'
+        defines=research.find('.//Cads/VariousControls/Define')
+        defines.text=defines.text.replace('G9_COMPACT_NAV=1','G9_DELAYED_NAV=1')
+        for folder,field in [('Listings','ListingPath'),('Objects','OutputDirectory')]:
+            (base/folder/'ResearchNav').mkdir(exist_ok=True,parents=True)
+            research.find('.//'+field).text='.\\'+folder+'\\ResearchNav\\'
+        other.write(base/'ResearchNav.uvprojx',encoding='UTF-8',xml_declaration=True)

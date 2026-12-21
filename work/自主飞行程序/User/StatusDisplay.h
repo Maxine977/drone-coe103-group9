@@ -33,7 +33,7 @@ static void StatusDisplay_Format(char lines[4][17],const StatusDisplayState *s){
     memcpy(lines[1]+7,"P:",2);StatusDisplay_Number(lines[1]+9,s->pitch,3,0,1);
     memcpy(lines[2],"Y:",2);StatusDisplay_Number(lines[2]+2,s->yaw,3,0,1);
     memcpy(lines[2]+7,"T:",2);StatusDisplay_Number(lines[2]+9,(float)s->throttle,3,0,0);
-    memcpy(lines[3],"H:",2);StatusDisplay_Number(lines[3]+2,s->height,4,1,1);
+    memcpy(lines[3],"H:",2);StatusDisplay_Number(lines[3]+2,s->height,4,1,1);lines[3][8]='m';
     memcpy(lines[3]+9,s->imu_ready?"IMU OK ":"IMU ERR",7);
 }
 #endif

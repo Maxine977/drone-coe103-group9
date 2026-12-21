@@ -54,13 +54,13 @@ enum { ScopeMode = 8, LeaseMs = 2000, ScopeCount = 3, SampleSize = 6 };
 static struct {
     uint32_t renewed, next, first, stamp;
     uint16_t session, sequence;
-    uint8_t source, mode, period, slot, bg_idx, used, ready, complete;
+    uint8_t source, mode, period, slot, bg_idx, used, ready, complete, changed;
     uint8_t samples[PayloadSize], batch[PayloadSize];
 } stream;
 
 static Frame latest, claimed;
 static const uint8_t slow[] = {32, 50, 35, 36, 33, 37, 38, 39, 40, 41,
-                               44, 48, 51, 34, 47, 42, 43, 45, 46, 49, FlowHealthGroup, ZeroHealthGroup};
+                               44, 48, 51, 34, 47, 42, 43, 45, 46, 49, FlowHealthGroup, ZeroHealthGroup, FlightGroup};
 static const uint8_t focus[][6] = {{35, 36, 33, 35, 36, 41}, {40, 44, 41, 40, 44, 41},
                                    {34, 38, 47, 34, 38, 34}, {52, 52, 52, 52, 52, 52},
                                    {34, 34, 34, 34, 34, 34}, {40, 40, 40, 40, 40, 40},
@@ -123,7 +123,16 @@ void FL_ScopeSample (uint32_t now, const float values[3]) {
     }
 }
 
+void FL_FlightChanged () {
+    if (stream.period) stream.changed = 1;
+}
+
 static uint8_t next_group () {
+    // Coalesce transitions without adding any radio slots or splitting scope batches.
+    if (stream.changed) {
+        stream.changed = 0;
+        return FlightGroup;
+    }
     // Slots 0 and 4 serve background groups. The six other slots rotate
     // through the selected profile. Scope batches take priority over both.
     uint8_t slot = stream.slot;
@@ -200,7 +209,15 @@ uint8_t FL_ProcessOn (const uint8_t bytes[32], uint8_t resp[32], uint32_t now, u
         return encode (r, resp) ? 1 : 0;
     }
 
-    const ServiceHooks hooks = {0,        0x1ffU,    command,  get_param, set_param,
+    // Bit 9 adds group 60. Bits 10/11 advertise the linked estimators.
+#if G9_COMPACT_NAV
+    const unsigned capabilities = 0x7ffU;
+#elif G9_DELAYED_NAV
+    const unsigned capabilities = 0xbffU;
+#else
+    const unsigned capabilities = 0xfffU;
+#endif
+    const ServiceHooks hooks = {0, capabilities, command,  get_param, set_param,
                                 set_plan, read_plan, external, telemetry};
     return service.handle (q, r, hooks, now, stopped != 0) && encode (r, resp) ? 1 : 0;
 }

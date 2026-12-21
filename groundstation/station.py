@@ -127,6 +127,7 @@ class Station:
                 log=recording['file'],recording=recording,profile=self.profile,mission=copy.deepcopy(self.mission),source_simulation=self.source_simulation,
                 unresolved=self.client.pending.sequence if self.client and self.client.pending else None,
                 zero_supported=bool(self.client and self.client.capabilities&0x80),
+                navigation_profiles=(self.client.capabilities >> 10) & 3 if self.client else 0,
                 zero_result=self.client.zero_result if self.client else None,
                 saving=self.client.async_sequence if self.client else None,
                 statistics=dict(sent=self.client.sent,retries=self.client.retries,bad_crc=self.client.decoder.bad,
@@ -407,6 +408,8 @@ class Station:
                                   if g!=51 or self.client.parameter_count==87]
                         if self.client.capabilities & 0x100:
                             schedule.append(59)
+                        if self.client.capabilities & 0x200:
+                            schedule.append(60)
                         group=schedule[self.poll_index%len(schedule)]; self.poll_index+=1
                         self._receive(self.client.poll(group))
                     failure_count=0

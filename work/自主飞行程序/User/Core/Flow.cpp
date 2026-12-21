@@ -94,7 +94,7 @@ bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView
     // Image-centre depth on a horizontal plane. Height uses the level range
     // datum. The two windows are at the same nominal height.
     float ct = sqrtf (1 - view.dx * view.dx), dz = sqrtf (cos2);
-    float depth = (s.height + arm.z - Vec3 (view.dx, view.dy, dz).dot (arm)) / dz;
+    float depth = (s.height - sensor_height_delta (Vec3 (view.dx, view.dy, dz), arm)) / dz;
     // Remove image rotation, then the velocity of the optical centre about
     // the IMU. The measured axes are tilted, not horizontal heading axes.
     Vec3 offset = s.gyro.cross (arm);

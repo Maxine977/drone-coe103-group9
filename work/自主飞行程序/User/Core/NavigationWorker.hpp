@@ -9,7 +9,7 @@ class NavigationWorker {
 public:
     enum { QueueCapacity = 2, MaximumAgeMs = 16 };
 
-    enum InputFlag { Range = 1, Barometer = 2, Flow = 4, External = 8, Stopped = 16, StableRange = 32 };
+    enum InputFlag { Range = 1, Barometer = 2, Flow = 4, External = 8, Stopped = 16, StableRange = 32, PressureFirst = 64 };
 
     enum Fault { NoFault = 0, QueueOverflow = 1, Deadline = 2 };
 
@@ -40,7 +40,7 @@ public:
         Vec3 ext_pos;
         float yaw, tilt, slant, range_tilt; // slant includes the calibrated offset
         float down_x, down_y, range_delta;
-        float barometer, ext_var;
+        float barometer, ext_var, pressure_ref;
         FlowSample optical; // gyro already aligned over the image window
         uint16_t opt_span;
         uint8_t flags;
@@ -49,7 +49,7 @@ public:
 
     struct Publication {
         Vec3 position, velocity, world_vel;
-        float pos_var;
+        float pos_var, clearance;
         uint32_t time, epoch, sequence, flow_ms, flow_end_ms, range_ms, baro_ms, ext_ms, ext_token;
         uint32_t flow_ok, rej_flow, rej_queue, ext_ok, rej_ext, rej_range;
         uint8_t present, valid_xy, valid_z, has_flow, has_range, has_baro, has_ext;

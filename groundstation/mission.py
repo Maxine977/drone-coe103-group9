@@ -11,7 +11,7 @@ def quantize(value: float, scale: int) -> int:
 
 @dataclass(frozen=True)
 class Mission:
-    waypoints: tuple[tuple[float,float,float], ...] = ((5,0,.477),(5,5,.477),(0,5,.477),(0,0,.477))
+    waypoints: tuple[tuple[float,float,float], ...] = ((5,0,.477),(5,4,.477),(0,4,.477),(0,0,.477))
     cruise_height: float = .477
     speed: float = .2
     acceleration: float = .3

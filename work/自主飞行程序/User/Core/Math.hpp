@@ -81,6 +81,33 @@ inline Vec3 to_body (const Vec3& w, float yaw) {
     return to_world (w, -yaw);
 }
 
+// FRD, positive climb up. Acceleration input is negative specific force in g.
+inline Vec3 navigation_acceleration (const Vec3& world_down) {
+    return Vec3 (-gravity * world_down.x, -gravity * world_down.y, gravity * (world_down.z - 1));
+}
+
+inline float planar_distance (const Vec3& a, const Vec3& b) {
+    float dx = a.x - b.x, dy = a.y - b.y;
+    return sqrtf (dx * dx + dy * dy);
+}
+
+inline float sensor_height_delta (const Vec3& down, const Vec3& arm) {
+    return down.dot (arm) - arm.z;
+}
+
+// Motor order FL, FR, RL, RR. Keep signs identical for the board and models.
+inline void quad_demands (float t, float r, float p, float y, float u[4]) {
+    u[0] = t + r + p + y;
+    u[1] = t - r + p - y;
+    u[2] = t + r - p - y;
+    u[3] = t - r - p + y;
+}
+
+template <typename T> inline Vec3 quad_axes (const T u[4]) {
+    return Vec3 (float (u[0] - u[1] + u[2] - u[3]), float (u[0] + u[1] - u[2] - u[3]),
+                 float (u[0] - u[1] - u[2] + u[3])) * .25f;
+}
+
 // Unsigned subtraction is intentional, valid across the uint32 millisecond wrap.
 inline bool fresh (uint32_t now, uint32_t sample, uint32_t age) {
     return uint32_t (now - sample) <= age;

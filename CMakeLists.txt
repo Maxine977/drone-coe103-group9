@@ -23,7 +23,7 @@ endforeach()
 foreach(name IN ITEMS User/FlightMission.c User/FlightMission.h Tests/test_flight_mission.c)
     configure_file("${FLIGHT_SOURCE}/${name}" "${FLIGHT}/${name}" COPYONLY)
 endforeach()
-foreach(name IN ITEMS Bridge.h Pair.h Zero.h FlightCore.cpp FlightCore.h FlightApi.hpp PID.cpp PID.h FlightLink.cpp FlightLink.h Telemetry.cpp Telemetry.h)
+foreach(name IN ITEMS Bridge.h FlightSupervisor.h Pair.h Zero.h FlightCore.cpp FlightCore.h FlightApi.hpp PID.cpp PID.h FlightLink.cpp FlightLink.h Telemetry.cpp Telemetry.h)
     configure_file("${FLIGHT_SOURCE}/User/${name}" "${FLIGHT}/User/${name}" COPYONLY)
 endforeach()
 add_library(flight_core STATIC
@@ -95,10 +95,25 @@ set(BOARD_HEADERS stm32f10x Delay LED OLED Timer Key PWM AD NRF24L01 Serial MyI2
 foreach(name IN LISTS BOARD_HEADERS)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/board_stubs/${name}.h" "#include \"BoardStub.h\"\n")
 endforeach()
+add_executable(test_supervisor tests/test_supervisor.c)
+target_include_directories(test_supervisor PRIVATE "${FLIGHT}/User")
+add_test(NAME flight_supervisor_transitions COMMAND test_supervisor)
 add_executable(test_board tests/test_board.c)
 target_include_directories(test_board PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/board_stubs" tests/board_stubs)
 target_link_libraries(test_board PRIVATE flight_link)
 add_test(NAME actual_main_and_interrupts COMMAND test_board)
+# Compile each fixed estimator with the real board dispatcher. The general
+# host library above also supports switching estimators while stopped.
+foreach(profile IN ITEMS COMPACT DELAYED)
+    set(image_test test_board_${profile})
+    add_executable(${image_test} tests/test_board.c "${FLIGHT}/User/FlightCore.cpp"
+        "${FLIGHT}/User/PID.cpp" "${FLIGHT}/User/FlightLink.cpp" "${FLIGHT}/User/Telemetry.cpp")
+    target_include_directories(${image_test} PRIVATE "${FLIGHT}/User"
+        "${CMAKE_CURRENT_BINARY_DIR}/board_stubs" tests/board_stubs)
+    target_compile_definitions(${image_test} PRIVATE G9_${profile}_NAV=1 G9_SYNCHRONOUS_DELAYED=0)
+    target_link_libraries(${image_test} PRIVATE flight_core)
+    add_test(NAME ${image_test} COMMAND ${image_test})
+endforeach()
 add_executable(test_bench_capture tests/test_board.c)
 target_compile_definitions(test_bench_capture PRIVATE G9_BENCH_CAPTURE=1)
 target_include_directories(test_bench_capture PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/board_stubs" tests/board_stubs)
@@ -228,14 +243,11 @@ if(UNIX)
 endif()
 add_test(NAME oled_bounded_format_and_bus_slices COMMAND test_oled)
 
-# MinGW GCC 15.2 LTO crashes in symtab.cc:2598 (binds_to_current_def_p)
-# during tree DSE of the actual-main static initializer. Keep LTO enabled;
-# use one partition on the affected board and simulator links, never on AC6.
-if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
-   CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "15.2" AND
-   CMAKE_CXX_COMPILER_VERSION VERSION_LESS "15.3" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
-    target_link_options(test_board PRIVATE -flto-partition=one)
-    target_link_options(test_bench_capture PRIVATE -flto-partition=one)
-    target_link_options(g9_board PRIVATE -flto-partition=one)
-    target_link_options(g9_sim PRIVATE -flto-partition=one)
+# GCC 13.2 and 15.2 on MinGW can crash during LTO tree DSE in
+# binds_to_current_def_p. Keep LTO, but use one partition for these links.
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION
+   AND CMAKE_CXX_COMPILER_VERSION MATCHES "^(13|15)[.]2[.]")
+    foreach(image IN ITEMS test_board test_board_COMPACT test_board_DELAYED test_bench_capture g9_board g9_sim)
+        target_link_options(${image} PRIVATE -flto-partition=one)
+    endforeach()
 endif()

@@ -20,7 +20,7 @@ static uint8_t MessageIndex;
 static volatile uint16_t MessageCount;
 static uint32_t last_rx, entered;
 static uint8_t sticks, page, token, seen, run, zero, echo;
-static uint8_t fly_mode, radio_ok;
+static uint8_t fly_mode, radio_ok, auto_source, phase, cause, selected, stop_code;
 static int16_t throttle;
 static float batt, roll, pitch, yaw, height;
 
@@ -54,7 +54,11 @@ static void key_event (uint8_t key) {
     } else if (page == Confirm) {
         if (key == 9 || ticks - entered > 10000 || (linked () && run))
             page = Normal;
-        else if (key == 10 && linked () && !run && zero != ZeroSample &&
+        else if ((key == 3 || key == 4) && linked () && !run && auto_source &&
+                 !LH && !LV && !RH && !RV) {
+            KEY = key == 3 ? G9_RC_LASER : G9_RC_BARO;
+            page = Normal;
+        } else if (key == 10 && linked () && !run && zero != ZeroSample &&
                  zero != ZeroWrite && !LH && !LV && !RH && !RV) {
             token = echo == 255 ? 1 : echo + 1;
             KEY = G9_RC_ZERO;
@@ -85,7 +89,7 @@ static void show_zero (void) {
                              : zero == ZeroSample || zero == ZeroWrite ? "BUSY"
                                                                        : "K10 OVERWRITE";
         OLED_Printf (0, 32, OLED_8X16, "%s", status);
-        OLED_Printf (0, 48, OLED_8X16, "K9 BACK");
+        OLED_Printf (0, 48, OLED_8X16, auto_source ? "3LZR 4BAR 9BACK" : "K9 BACK");
     } else {
         const char *status = page == Waiting && echo != token
                                  ? "WAITING"
@@ -114,6 +118,11 @@ static void recv_status (void) {
     if (page != Report) zero = p[24];
     echo = p[25];
     run = p[26];
+    auto_source = p[27] <= 2 ? p[27] : 0;
+    phase = p[28] == G9_RC_PHASE_TAG && p[29] <= PhaseLimited ? p[29] : 255;
+    cause = p[30] <= CauseProfile ? p[30] : CauseNone;
+    selected = (p[31] & 15) <= 2 ? p[31] & 15 : fly_mode;
+    stop_code = p[31] >> 4;
     seen = 1;
     last_rx = ticks;
 }
@@ -135,12 +144,21 @@ static void draw_status (void) {
         OLED_Printf (0, 32, OLED_8X16, "LV%+04d  RV%+04d", LV, RV);
     } else {
         OLED_Printf (0, 16, OLED_8X16, "R%+04.0f P%+04.0f", roll, pitch);
-        OLED_Printf (0, 32, OLED_8X16, "Y%+04.0f H%.0fcm", yaw, height);
+        OLED_Printf (0, 32, OLED_8X16, "Y%+04.0f H%.1fm", yaw, height / 100);
     }
-    if (MessageCount)
+    static const char *const phases[] = {"STOP", "READY", "LIFT", "IMU", "FLY", "DOWN", "LAND", "LIMIT"};
+    static const char *const causes[] = {"", "BARO", "XY", "RC", "BATT", "Z", "AUTO", "CFG"};
+    if (live && phase <= PhaseLimited && run == 2)
+        OLED_Printf (0, 48, OLED_8X16, "%-5s %-4s %s", phases[phase], mode[selected],
+                     causes[cause]);
+    else if (live && phase == PhaseStopped && cause == CauseProfile)
+        OLED_Printf (0, 48, OLED_8X16, "CHECK PARAM 21");
+    else if (live && phase == PhaseStopped && stop_code && !MessageCount)
+        OLED_Printf (0, 48, OLED_8X16, "STOP %02d A:%s", stop_code, auto_source == 2 ? "BAR" : "LZR");
+    else if (MessageCount)
         OLED_Printf (0, 48, OLED_8X16, "KEY %s", keys[MessageIndex]);
     else if (live)
-        OLED_Printf (0, 48, OLED_8X16, "T%03d ACK %d/10", throttle, SuccessRatio);
+        OLED_Printf (0, 48, OLED_8X16, "T%03d %s %d/10", throttle, auto_source == 2 ? "A:BAR" : auto_source ? "A:LZR" : "ACK", SuccessRatio);
     else
         OLED_Printf (0, 48, OLED_8X16, "RC ON %lus", (unsigned long)(ticks / 1000));
 }

@@ -48,7 +48,17 @@ static struct ExtFix {
     }
 } fix;
 
-static bool lag_on, has_pred;
+// One estimator per embedded image. The host runs both for comparison.
+#if G9_COMPACT_NAV && G9_DELAYED_NAV
+#error Conflicting navigation profiles
+#elif G9_COMPACT_NAV
+static const bool lag_on = false;
+#elif G9_DELAYED_NAV
+static const bool lag_on = true;
+#else
+static bool lag_on;
+#endif
+static bool has_pred, pressure_first;
 static uint32_t pred_ms, ext_count;
 static uint8_t flow_res;
 static Mission mission;
@@ -57,7 +67,15 @@ static uint32_t cfg_rev;
 FC_State_t FC_State;
 
 static bool worker_on () {
+#if G9_DELAYED_NAV
+    return true;
+#else
     return use_worker && lag_on;
+#endif
+}
+
+uint8_t FC_ProfileReady (void) {
+    return (FC_Parameter (21) != 0) == lag_on;
 }
 
 static void read_nav (uint32_t now) {
@@ -94,6 +112,8 @@ static MissionInput input (uint32_t now) {
     }
     i.yaw = FC_State.yaw;
     i.ground_start = true;
+    i.clearance_above_floor = pressure_first && FC_State.range_age_ms <= 120U &&
+                              (worker_on () ? nav_pub.clearance : nav.clearance) >= .10f;
     return i;
 }
 
@@ -110,6 +130,7 @@ void FC_Init (void) {
 }
 
 void FC_ResetEstimator (void) {
+    pressure_first = false;
     att.reset (Vec3 (0, 0, 1));
     nav.reset ();
     flow_vel.reset ();
@@ -127,7 +148,9 @@ void FC_ResetEstimator (void) {
     mission.plan.limits = limits;
     flow_vel.config = cfg.flow ();
     memset (&FC_State, 0, sizeof (FC_State));
+#if !G9_COMPACT_NAV && !G9_DELAYED_NAV
     lag_on = FC_Parameter (21) != 0;
+#endif
     has_pred = false;
     pred_ms = ext_count = 0;
     flow_res = 0;
@@ -152,7 +175,9 @@ void FC_ResetEstimator (void) {
 }
 
 void FC_EnableNavigationWorker (void) {
+#if !G9_COMPACT_NAV
     use_worker = true;
+#endif
     FC_ResetEstimator ();
 }
 
@@ -167,8 +192,15 @@ uint8_t FC_NavigationPoll (uint32_t now) {
     return 0;
 }
 
+void FC_PressureMode (uint8_t enabled, float reference) {
+    pressure_first = enabled != 0;
+    nav_frm.pressure_ref = reference;
+    if (!worker_on ()) nav.pressure_mode (pressure_first, reference);
+}
+
 uint8_t FC_NavigationSubmit (uint32_t now) {
     if (!worker_on ()) return 1;
+    if (pressure_first) nav_frm.flags |= NavigationWorker::PressureFirst;
     bool ok = frm_ready && nav_frm.time == now && navigationWorker.submit (nav_frm, now);
     nav_frm.flags = 0;
     frm_ready = false;
@@ -438,7 +470,7 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
             float age = nav.has_flow || nav.has_ext ? dt : 0;
             nav.x.hold (age);
             nav.y.hold (age);
-            ok = nav.height.predict (gravity * (att.q.rotate (down).z - 1), dt);
+            ok = nav.height.predict (navigation_acceleration (att.q.rotate (down)).z, dt);
         } else {
             ok = nav.predict (att.q, down, dt);
         }
@@ -454,13 +486,13 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
         has_pred = true;
     }
     pred_ms = now;
-    Vec3 world = att.q.rotate (down);
+    Vec3 a = navigation_acceleration (att.q.rotate (down));
     AxisFilter height = nav.height;
-    if (!height.predict (gravity * (world.z - 1), dt)) {
+    if (!height.predict (a.z, dt)) {
         delayed.invalidate ();
         return 0;
     }
-    if (!delayed.predict (now, -gravity * world.x, -gravity * world.y, nav.flow_alt (height.position),
+    if (!delayed.predict (now, a.x, a.y, nav.flow_alt (height.position),
                           FC_State.yaw, d.z, nav.tof_ms, nav.hasTof,
                           stopped && nav.unaided (now), FlowView (d.x, d.y, height.velocity)))
         return 0;
@@ -479,7 +511,7 @@ uint8_t FC_Range (float slant, uint32_t now) {
 uint8_t FC_BoardRange (float slant, uint32_t now, uint8_t stable) {
     // Keep the existing level datum, compensating only attitude-dependent motion.
     const Vec3 d = att.q.down_body ();
-    float delta = d.dot (range_arm ()) - range_arm ().z;
+    float delta = sensor_height_delta (d, range_arm ());
     if (worker_on ()) {
         if (stable) nav_frm.flags |= NavigationWorker::StableRange;
         nav_frm.slant = slant + FC_Parameter (17);
@@ -759,6 +791,7 @@ void FC_Refresh (uint32_t now) {
 uint8_t FC_StartMission (uint32_t now, uint8_t low) {
     MissionInput i = input (now);
     i.low_bat = low != 0;
+    if (pressure_first) i.position.z = i.velocity.z = 0;
     bool ok = mission.start (i);
     FC_Refresh (now);
     return ok ? 1U : 0U;

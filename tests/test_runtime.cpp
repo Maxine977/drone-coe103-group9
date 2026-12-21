@@ -191,7 +191,33 @@ static void mounted_optics() {
     CHECK(fabsf(mean.eff_alt-ref.eff_alt)<1e-6f && fabsf(mean.var_ratio-ref.var_ratio)<1e-6f);
     CHECK(mean.view.dy==ref.view.dy && mean.view.climb==ref.view.climb && mean.range_age==ref.range_age);
 }
+static void test_control_bank() {
+    ControlBank bank;
+    float gains[3*LoopCount]={0};
+    for(unsigned i=0;i<LoopCount;++i)gains[3*i]=1;
+    gains[3*SpeedClimb+1]=4;
+    PID_Configure(&bank,gains);
+    PID_ResetBank(&bank,179);
+    PID_Angles(&bank,0,0,-179,0);
+    CHECK(bank.axis[RateYaw].Target==-2);
+    PID_Horizontal(&bank,3,-2);
+    CHECK(bank.axis[AngleRoll].Target==2 && bank.axis[AnglePitch].Target==3);
+    PID_t &climb=bank.axis[SpeedClimb];
+    climb.Target=10;
+    CHECK(PID_Climb(&bank,0,72)==10);
+    CHECK(fabsf(climb.Integral-.32f)<1e-5f);
+    CHECK(PID_Climb(&bank,0,4)==4 && fabsf(climb.Integral-.32f)<1e-5f);
+    PID_ResetBank(&bank,0);
+    int16_t motor[4];
+    PID_Rates(&bank,-3,4,-2,50,motor);
+    CHECK(motor[0]==51 && motor[1]==41 && motor[2]==55 && motor[3]==53);
+    g9::Vec3 axis=g9::quad_axes(motor);
+    CHECK(axis.x==3 && axis.y==-4 && axis.z==2);
+    PID_Rates(&bank,0,0,0,50,motor);
+    CHECK(climb.Integral==0 && !climb.Primed);
+}
 int main() {
+    test_control_bank();
     mounted_optics();
     flow_model();gyro_pipeline();
     flow_trust();stop_without_fix();flow_quality();flow_frame_invariance();flow_rotating_basis();
@@ -214,8 +240,8 @@ int main() {
     CHECK(!FC_StartMission(2500,0));
     PID_t p={0};p.Kp=2;p.Ki=1;p.Kd=.1f;p.OutMin=-1;p.OutMax=1;PID_Init(&p);
     for(unsigned i=0;i<10000;++i){p.Target=100;p.Actual=0;PID_Update(&p,.002f);}
-    CHECK(fabsf(p.ErrorInt)<.001f);CHECK(p.Out==1);p.Target=0;PID_Update(&p,.002f);CHECK(fabsf(p.Out)<.001f);
-    p.Target=.2f;PID_Update(&p,.002f);G9_PID_Track(&p,0,.002f);CHECK(p.ErrorInt<0);
-    PID_Init(&p);CHECK(p.ErrorInt==0&&p.Primed==0);
+    CHECK(fabsf(p.Integral)<.001f);CHECK(p.Out==1);p.Target=0;PID_Update(&p,.002f);CHECK(fabsf(p.Out)<.001f);
+    p.Target=.2f;PID_Update(&p,.002f);G9_PID_Track(&p,0,.002f);CHECK(p.Integral<0);
+    PID_Init(&p);CHECK(p.Integral==0&&p.Primed==0);
     printf("PASS runtime C ABI / flow quality / PID adapter: %u checks\n",checks);return 0;
 }

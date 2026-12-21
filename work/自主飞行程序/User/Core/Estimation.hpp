@@ -50,7 +50,9 @@ struct Navigation {
     uint32_t flow_ms, tof_ms, baro_ms, ext_ms;
     bool has_flow, hasTof, has_baro, has_ext;
     float baro_bias;
-    bool baro_adj, lifted;
+    bool baro_adj, lifted, pressure_first;
+    float clearance, floor_offset;
+    void pressure_mode (bool enabled, float reference);
     uint32_t rej_flow, rej_range, rej_ext;
 
     Navigation () { reset (); }
@@ -69,6 +71,7 @@ struct Navigation {
     }
     // A barometric transient cannot establish clearance over the floor.
     float flow_alt (float h) const {
+        if (pressure_first) return clearance;
         return !lifted && h >= .15f ? 0 : h;
     }
     bool valid_xy (uint32_t now) const;

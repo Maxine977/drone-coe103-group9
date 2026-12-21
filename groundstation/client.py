@@ -22,7 +22,7 @@ class Result(IntEnum):
     DENIED=7; INCOMPLETE=8; QUEUED=9; IO_ERROR=10
 
 class Command(IntEnum):
-    STOP=0; ARM=1; START=2; CANCEL=3; LAND=4; SAVE=5; APPLY=6; DISCARD=7; ZERO_IMU=8
+    STOP=0; ARM=1; START=2; CANCEL=3; LAND=4; SAVE=5; APPLY=6; DISCARD=7; ZERO_IMU=8; LASER_PRIMARY=9; BARO_PRIMARY=10
 
 class Rejected(RuntimeError):
     def __init__(self, frame):

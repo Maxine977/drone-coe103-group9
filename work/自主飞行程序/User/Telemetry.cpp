@@ -1,4 +1,5 @@
 #include "Telemetry.h"
+#include "Pair.h"
 #include "Core/Protocol.hpp"
 #include "Core/Math.hpp"
 #include <string.h>
@@ -53,6 +54,20 @@ uint8_t Telemetry_Pack (uint8_t group, const Telemetry_t *s, uint8_t b[18], uint
     *sample = s->now;
     const FC_State_t& c = s->core;
     switch (group) {
+    case FlightGroup:
+        b[0] = G9_FLIGHT_SCHEMA;
+        b[1] = s->phase;
+        b[2] = s->selected;
+        b[3] = s->fly_mode;
+        b[4] = s->cause;
+        b[5] = s->stop;
+        b[6] = s->transitions;
+        b[7] = s->control;
+        put32 (b + 8, s->phase_since);
+        memcpy (b + 12, s->stick, 4);
+        b[16] = s->collective;
+        b[17] = c.mission_state;
+        break;
     case StatusGroup:
         b[0] = s->run_state;
         b[1] = s->fly_mode;

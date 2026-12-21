@@ -2,6 +2,7 @@
 #define G9_PROTOCOL_HPP
 #include <stdint.h>
 #include <stddef.h>
+#include "../FlightLink.h"
 
 namespace g9 {
 namespace wire {
@@ -50,7 +51,8 @@ enum Type {
     ScopeAccel = 56,
     ScopeGyro = 57,
     FlowHealthGroup = 58,
-    ZeroHealthGroup = 59
+    ZeroHealthGroup = 59,
+    FlightGroup = 60
 };
 
 enum ResultCode {
@@ -68,15 +70,17 @@ enum ResultCode {
 };
 
 enum CommandId {
-    Stop = 0,
-    Arm = 1,
-    StartMission = 2,
-    CancelMission = 3,
-    Land = 4,
-    SaveParameters = 5,
-    ApplyParameters = 6,
-    DiscardParameters = 7,
-    ZeroImu = 8
+    Stop = FL_Stop,
+    Arm = FL_Arm,
+    StartMission = FL_StartMission,
+    CancelMission = FL_CancelMission,
+    Land = FL_Land,
+    SaveParameters = FL_SaveParameters,
+    ApplyParameters = FL_ApplyParameters,
+    DiscardParameters = FL_DiscardParameters,
+    ZeroImu = FL_ZeroImu,
+    LaserPrimary = FL_LaserPrimary,
+    BaroPrimary = FL_BaroPrimary
 };
 
 struct Frame {

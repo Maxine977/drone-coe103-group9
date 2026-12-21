@@ -128,7 +128,7 @@ static void missionFlight(float yaw,bool triangle) {
     CHECK(m.state==Done);CHECK(m.stop_mot);CHECK(m.completed==m.plan.count);
     CHECK(Vec3(in.position.x-2,in.position.y+1,0).norm()<.15f);
     CHECK((seen&(1U<<Return))!=0);
-    printf("%s mission, yaw %.0f deg: %.2f s, %u dwell nodes, landed and stopped\n",triangle?"triangle":"5m square",yaw*180/pi,m.total_sec,m.completed);
+    printf("%s mission, yaw %.0f deg: %.2f s, %u dwell nodes, landed and stopped\n",triangle?"triangle":"5 x 4 m rectangle",yaw*180/pi,m.total_sec,m.completed);
 }
 static void missionFaults() {
     Mission m;MissionInput in;in.valid_xy=in.valid_z=true;in.position=Vec3(0,0,.477f);
@@ -140,8 +140,22 @@ static void missionFaults() {
     in.valid_xy=true;for(unsigned i=0;i<40;++i)m.update(in,.008f);CHECK(m.state==Land);
     m.stop();CHECK(m.start(in));in.estop=true;m.update(in,.008f);CHECK(m.stop_mot&&m.state==Idle);
     in.estop=false;CHECK(m.start(in));in.position.x=7;m.update(in,.008f);CHECK(m.state==Fault&&m.reason==Envelope);
-    m.stop();in.position.x=0;CHECK(m.start(in));in.low_bat=true;m.update(in,.008f);CHECK(m.state==Return&&m.reason==LowBattery);
+    m.stop();in.position.x=0;CHECK(m.start(in));
+    for(unsigned n=0;n<180;++n)m.update(in,.008f);
+    CHECK(m.state==Takeoff);
+    in.position.x=.41f;m.update(in,.008f);CHECK(m.state==Fault&&m.reason==Envelope);
+    m.stop();in.position.x=0;CHECK(m.start(in));m.state=Track;
+    in.position=Vec3(5,2,.477f);in.low_bat=true;m.update(in,.008f);
+    CHECK(m.state==Land&&m.reason==LowBattery&&m.target.x==5&&m.target.y==2);
+    CHECK(m.control.body_cmd.x==0&&m.control.body_cmd.y==0);
     in.valid_z=false;m.update(in,.008f);CHECK(m.reason==VerticalLost);CHECK(m.control.body_cmd.norm()==0);
+    m.stop();in.valid_z=true;in.low_bat=false;in.position.z=.02f;
+    in.clearance_above_floor=true;CHECK(m.land(in));
+    for(unsigned i=0;i<80;++i)m.update(in,.008f);
+    CHECK(m.active()&&!m.stop_mot);
+    in.clearance_above_floor=false;
+    for(unsigned i=0;i<80;++i)m.update(in,.008f);
+    CHECK(m.state==Done&&m.stop_mot);
     MissionPlan bad;bad.count=17;CHECK(!bad.valid());bad=MissionPlan();bad.waypoint[1]=bad.waypoint[0];CHECK(!bad.valid());
 }
 static void tilt_memory() {
@@ -176,6 +190,34 @@ static void test_baro_weight() {
     CHECK(nav.flow_alt(.25f)==0);
     CHECK(nav.range(.20f,.8f,50));
     CHECK(nav.flow_alt(.16f)==.16f);
+    nav.reset();
+    CHECK(nav.barometer(3.5f,10));
+    nav.pressure_mode(true,3.5f);
+    CHECK(nav.barometer(3.5f,106));
+    CHECK(!nav.barometer(-3.f,115));
+    CHECK(nav.range(1.2f,1,120) && nav.range(.35f,1,160));
+    CHECK(nav.flow_alt(nav.height.position)==.35f && nav.height.position==0 && nav.height.velocity==0);
+    CHECK(nav.range(.35f,1,240) && nav.range(.35f,1,320));
+    CHECK(!nav.range(1.2f,1,360) && nav.tof_ms==320);
+    CHECK(nav.barometer(3.6f,390) && nav.height.position>0);
+    CHECK(nav.range(1.2f,1,400) && nav.height.position<.1f);
+    nav.height.reset(-32.7f,-10.8f);
+    nav.pressure_mode(false,0);
+    CHECK(nav.height.position==0 && nav.height.velocity==0 && !nav.hasTof);
+    CHECK(nav.barometer(0,700));
+    nav.pressure_mode(true,0);
+    CHECK(!nav.barometer(-.45f,796) && !nav.barometer(-2.46f,892));
+    CHECK(!nav.valid_z(901) && !nav.range(.103f,1,920));
+    CHECK(!nav.range(.85f,1,960,RangeVar,true));
+    CHECK(!nav.valid_z(960) && nav.baro_ms==700);
+    nav.height.reset(.04f,.18f);
+    CHECK(nav.range(.103f,1,1000,RangeVar,true) && nav.valid_z(1000));
+    CHECK(nav.height.position==.04f && nav.height.velocity==.18f);
+    CHECK(!nav.range(.8f,1,1040) && nav.tof_ms==1000);
+    nav.reset();
+    CHECK(nav.range(1.0f,1,100) && nav.barometer(0,1000));
+    nav.pressure_mode(true,0);
+    CHECK(!nav.hasTof && nav.range(.103f,1,1300,RangeVar,true));
 }
 
 int main() {

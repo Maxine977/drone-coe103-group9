@@ -26,7 +26,8 @@ static Vec3 position,velocity,acceleration;
 static float flowX,flowY;
 static Telemetry_t t;
 
-static void stop() {runState=0;FC_StopMission();}
+static bool autoBaro;
+static void stop() {FC_PressureMode(0,0);runState=0;FC_StopMission();}
 static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
     switch(command) {
     case Stop:
@@ -39,8 +40,13 @@ static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
     case Arm:
         if(runState||saving||(faults&24U)||nowMs-rcMs>500U||!FC_State.vertical_valid)return Denied;
         runState=1;return Ok;
+    case LaserPrimary: case BaroPrimary:
+        if(runState)return Denied;
+        autoBaro=command==BaroPrimary;return Ok;
     case StartMission:
-        if(!runState||(faults&24U)||nowMs-rcMs>500U||!FC_StartMission(nowMs,0))return Denied;
+        if(runState!=1||(faults&24U)||nowMs-rcMs>500U||(autoBaro&&FC_State.baro_age_ms>200))return Denied;
+        FC_PressureMode(autoBaro,t.baro_height);
+        if(!FC_StartMission(nowMs,0)){FC_PressureMode(0,0);return Denied;}
         runState=2;return Ok;
     case CancelMission:FC_StopMission();return Ok;
     case Land: return runState==2&&FC_Land(nowMs)?Ok:Denied;
@@ -58,10 +64,15 @@ static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t *payload,uint8_t *
     t.rc_received=t.rc_rx_gap_max=t.rc_apply_gap_max=t.interval_max_cycles=0xffffffffUL;
     for(unsigned i=0;i<8;++i)t.phase_cycles[i]=0xffffffffUL;
     t.stack_free_bytes=t.stack_size_bytes=0xffffU;t.resource_flags=0;
-    t.core=FC_State;t.now=nowMs;t.run_state=runState;t.fly_mode=2;t.battery=(faults&16U)?2.7f:3.9f;
+    t.core=FC_State;t.now=nowMs;t.run_state=runState;t.fly_mode=t.selected=2;
+    // This protocol rig has no physical RC or inner loop. Flag simulated data.
+    t.phase=runState<2 ? runState : FC_State.mission_state==FC_TAKEOFF ? 2 :
+            FC_State.mission_state==FC_LAND ? 5 : 4;
+    t.control=uint8_t(128U | (FC_State.vertical_valid?1U:0U) |
+                      (FC_State.horizontal_valid?2U:0U) | (FC_State.mission_active?4U:0U));t.battery=(faults&16U)?2.7f:3.9f;
     FC_NavigationDiagnostics(nowMs,&t.navigation);
     t.rc_age=nowMs-rcMs;t.revision=FC_ConfigurationRevision();
-    t.flags=uint16_t((FC_State.horizontal_valid?1U:0U)|(FC_State.vertical_valid?2U:0U)|
+    t.flags=uint16_t(1024U|(autoBaro?2048U:0U)|(FC_State.horizontal_valid?1U:0U)|(FC_State.vertical_valid?2U:0U)|
         (FC_State.mission_active?256U:0U)|512U);
     for(unsigned i=0;i<3;++i) {
         t.velocities[i*3]=(i==0?FC_State.command_forward:(i==1?FC_State.command_right:FC_State.command_climb));
@@ -98,10 +109,10 @@ static void tick() {
     } else FC_FlowGap();
     FC_Refresh(nowMs);
     if(runState==2&&FC_State.mission_active)FC_MissionTick(nowMs,dt,0,(faults&16U)?1:0);
-    if(FC_State.stop_motors)runState=0;
+    if(FC_State.stop_motors){runState=0;FC_PressureMode(0,0);}
 }
 API void Sim_Reset() {
-    head=tail=0;FC_Init();
+    autoBaro=false;head=tail=0;FC_Init();
     FL_Bind(Flight_ProtocolCommand, Flight_ProtocolTelemetry);
     FL_Init();FC_SeedAttitude(0,0,1,0);
     nowMs=faults=rcMs=saveDue=0;saveSeq=0;runState=0;saving=zeroing=false;position=Vec3(0,0,.04f);velocity=acceleration=Vec3();flowX=flowY=0;

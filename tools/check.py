@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -35,14 +36,21 @@ def main() -> int:
         ])
     if args.firmware:
         commands.append([sys.executable, '-X', 'utf8', 'tools/build_firmware.py'])
+        commands.append([sys.executable, '-X', 'utf8', 'tools/build_firmware.py', '--research-nav'])
         commands.append([sys.executable, '-X', 'utf8', 'tools/build_firmware.py', '--bench-capture'])
         commands.append([sys.executable, '-X', 'utf8', 'tools/build_firmware.py', '--remote'])
     results = []
     (ROOT / 'build').mkdir(exist_ok=True)
+    env = os.environ.copy()
+    if os.name == 'nt' and args.optimized:
+        # MinGW's LTO plugin reopens intermediate files via an ANSI path.
+        temp = ROOT/'build/host-lto/Temp'
+        temp.mkdir(parents=True, exist_ok=True)
+        env.update(TEMP=str(temp), TMP=str(temp), TMPDIR=str(temp))
     for command in commands:
         started = time.monotonic()
         try:
-            result = subprocess.run(command, cwd=ROOT, text=True, encoding='utf-8', errors='replace',
+            result = subprocess.run(command, cwd=ROOT, env=env, text=True, encoding='utf-8', errors='replace',
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         except OSError as exc:
             result = subprocess.CompletedProcess(command, 127, str(exc))

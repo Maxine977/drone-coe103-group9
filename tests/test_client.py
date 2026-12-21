@@ -160,6 +160,16 @@ class ClientIntegration(unittest.TestCase):
         self.assertEqual(self.client.mutation_seq,0)
         self.assertAlmostEqual(self.client.read_parameter(1,True),1.2)
 
+    def test_altitude_priority_requires_stop(self):
+        self.client.command(Command.BARO_PRIMARY)
+        self.assertEqual(self.client.poll(32)['values']['flags'] & 0xc00, 0xc00)
+        self.client.command(Command.ARM)
+        with self.assertRaises(Rejected):
+            self.client.command(Command.LASER_PRIMARY)
+        self.client.command(Command.STOP)
+        self.client.command(Command.LASER_PRIMARY)
+        self.assertEqual(self.client.poll(32)['values']['flags'] & 0xc00, 0x400)
+
     def test_mission_upload_readback_and_full_run(self):
         plan=Mission(waypoints=((.5,0,.3),(.5,.5,.3),(0,0,.3)),cruise_height=.3,dwell=.5,timeout=60)
         self.assertEqual(self.client.upload_mission(plan).canonical(),plan.canonical())

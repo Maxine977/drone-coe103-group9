@@ -53,19 +53,19 @@ static void slices(void){
 }
 static void fields(void){
     struct {uint32_t before;char text[4][17];uint32_t after;} out;
-    StatusDisplayState s={3.9f,12.5f,-2.5f,179.4f,47.7f,100,1,"TAKEOFF"};
+    StatusDisplayState s={3.9f,12.5f,-2.5f,179.4f,.477f,100,1,"TAKEOFF"};
     out.before=0x12345678;out.after=0x9abcdef0;
     StatusDisplay_Format(out.text,&s);
     CHECK(strcmp(out.text[0],"3.90V TAKEOFF   ")==0);
     CHECK(strcmp(out.text[1],"R:+013 P:-003   ")==0);
     CHECK(strcmp(out.text[2],"Y:+179 T:100    ")==0);
-    CHECK(strcmp(out.text[3],"H:+047.7 IMU OK ")==0);
+    CHECK(strcmp(out.text[3],"H:+000.5mIMU OK ")==0);
     s.battery=NAN;s.roll=INFINITY;s.pitch=-INFINITY;s.yaw=FLT_MAX;s.height=-FLT_MAX;s.throttle=-1;s.imu_ready=0;
     s.mission="ABCDEFGHIJKLMNOPQRST";StatusDisplay_Format(out.text,&s);
     CHECK(strcmp(out.text[0],"----V ABCDEFGHIJ")==0);
     CHECK(strcmp(out.text[1],"R:---- P:----   ")==0);
     CHECK(strcmp(out.text[2],"Y:---- T:---    ")==0);
-    CHECK(strcmp(out.text[3],"H:------ IMU ERR")==0);
+    CHECK(strcmp(out.text[3],"H:------mIMU ERR")==0);
     s.battery=9.999f;s.roll=999.5f;s.height=999.95f;s.mission=0;StatusDisplay_Format(out.text,&s);
     CHECK(strncmp(out.text[0],"----V ",6)==0&&strncmp(out.text[1],"R:----",6)==0&&strncmp(out.text[3],"H:------",8)==0);
     uint32_t random=23;

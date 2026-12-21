@@ -44,12 +44,13 @@ class Board:
         self.lib.Board_SerialRead.argtypes=[C.POINTER(C.c_uint8)];self.lib.Board_SerialRead.restype=C.c_int
         self.wire_reply=(C.c_uint8*32)()
         self.input=(C.c_float*15)();self.output=(C.c_float*40)()
-    def configure(self,side,height,dwell=2.,patch=None):
+    def configure(self,side,height,dwell=2.,patch=None,width=None):
+        width = side if width is None else width
         for id_,value in (patch or {}).items():
             if not self.lib.Board_Parameter(int(id_),float(value)):raise ValueError(f'Parameter rejected: {id_}')
         if patch and self.lib.Board_Apply()!=0:raise ValueError('Configuration Apply failed')
-        plan=Plan();plan.count=4;plan.cruise_height=height;plan.speed=.2;plan.acceleration=.3;plan.dwell=dwell;plan.fence=max(6,side*2);plan.timeout=300
-        for i,(x,y) in enumerate(((side,0),(side,side),(0,side),(0,0))):plan.waypoint[i][:]=(x,y,height)
+        plan=Plan();plan.count=4;plan.cruise_height=height;plan.speed=.2;plan.acceleration=.3;plan.dwell=dwell;plan.fence=max(6,side+.25,width+.25);plan.timeout=300
+        for i,(x,y) in enumerate(((side,0),(side,width),(0,width),(0,0))):plan.waypoint[i][:]=(x,y,height)
         if not self.lib.Board_Plan(C.byref(plan)):raise ValueError('Plan rejected')
     def queue_bytes(self,data):
         if not 1<=len(data)<=128:raise ValueError('Serial injection must contain 1..128 bytes')
@@ -87,12 +88,14 @@ class Sensors:
         return out
 
 
-def run(parameters,output,*,seconds=160.,side=5.,height=.477,yaw=0.,seed=9,fault='none',fault_at=20.,patch=None,external=None,navigation_trace=False):
+def run(parameters,output,*,seconds=160.,side=5.,width=None,height=.477,yaw=0.,seed=9,fault='none',fault_at=20.,patch=None,external=None,navigation_trace=False):
+    if width is None:width = 4. if side==5. else side
+    if not .05<=width<=10:raise ValueError('Invalid Y side')
     if not 3<seconds<=600 or not .05<=side<=10 or not .12<=height<=2:raise ValueError('Scenario outside supported domain')
     if fault not in ('none','flow','range','barometer','vertical','imu','rc','battery','manual','motor'):raise ValueError('Unknown fault')
     if not math.isfinite(yaw) or not math.isfinite(fault_at) or fault_at<0:raise ValueError('Invalid heading/fault time')
     external=(external or ReferenceOptions()).validate()
-    parameters.validate();plant=RigidBody(parameters,yaw);board=Board();board.configure(side,height,patch=patch)
+    parameters.validate();plant=RigidBody(parameters,yaw);board=Board();board.configure(side,height,patch=patch,width=width)
     # Six-axis firmware seeds yaw=0. Its field x axis is the initial body heading.
     field_rotation=np.array([[math.cos(yaw),math.sin(yaw)],[-math.sin(yaw),math.cos(yaw)]])
     sensors=Sensors(parameters,seed);output=Path(output);output.mkdir(parents=True,exist_ok=True)
@@ -140,7 +143,7 @@ def run(parameters,output,*,seconds=160.,side=5.,height=.477,yaw=0.,seed=9,fault
             if np.linalg.norm(plant.position)>50:stop_cause='model envelope';break
         # Continue rotor coast and ballistic motion for two seconds after STOP.
     report=dict(schema='g9.physics.v1',model=asdict(parameters),model_is_measured=False,seed=seed,
-        scenario=dict(seconds=seconds,side=side,height=height,yaw_rad=yaw,fault=fault,fault_at=fault_at,parameter_patch=patch or {},external_reference=asdict(external)),
+        scenario=dict(seconds=seconds,side=side,width=width,height=height,yaw_rad=yaw,fault=fault,fault_at=fault_at,parameter_patch=patch or {},external_reference=asdict(external)),
         external_reference=reference.summary() if reference else {'enabled':False},
         navigation_trace=navigation.summary() if navigation else {'enabled':False},
         elapsed_s=now,host_seconds=time.perf_counter()-started_host,stop_cause=stop_cause,
@@ -165,6 +168,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--model',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--seconds',type=float,default=160);p.add_argument('--side',type=float,default=5);p.add_argument('--height',type=float,default=.477)
     p.add_argument('--yaw-deg',type=float,default=0);p.add_argument('--seed',type=int,default=9)
+    p.add_argument('--width',type=float,help='Y side in metres (4 for the 5 m course, otherwise same as X)')
     p.add_argument('--fault',default='none',choices=('none','flow','range','barometer','vertical','imu','rc','battery','manual','motor'));p.add_argument('--fault-at',type=float,default=20)
     p.add_argument('--parameter-patch',type=Path)
     p.add_argument('--external-position',action='store_true',help='synthetic truth observations through actual serial protocol')
@@ -180,7 +184,7 @@ def main():
     external=ReferenceOptions(a.external_position,a.external_period_ms,a.external_latency_ms,a.external_jitter_ms,
         a.external_sigma_m,a.external_drop_start,a.external_drop_seconds,a.external_outlier_at)
     patch=json.loads(a.parameter_patch.read_text(encoding='utf-8-sig')) if a.parameter_patch else None
-    r=run(Parameters.load(a.model),a.output,seconds=a.seconds,side=a.side,height=a.height,yaw=math.radians(a.yaw_deg),seed=a.seed,fault=a.fault,fault_at=a.fault_at,patch=patch,external=external,navigation_trace=a.navigation_trace)
+    r=run(Parameters.load(a.model),a.output,seconds=a.seconds,side=a.side,width=a.width,height=a.height,yaw=math.radians(a.yaw_deg),seed=a.seed,fault=a.fault,fault_at=a.fault_at,patch=patch,external=external,navigation_trace=a.navigation_trace)
     print(json.dumps({k:r[k] for k in ('stop_cause','elapsed_s','completed_nodes','final_return_error_m','maximum_tilt_deg')},indent=2))
     return 0
 if __name__=='__main__':raise SystemExit(main())

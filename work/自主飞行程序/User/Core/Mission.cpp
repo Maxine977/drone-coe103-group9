@@ -3,8 +3,8 @@
 namespace g9 {
 MissionPlan::MissionPlan () : count (4), cruise_z (.477f), dwell_sec (2), fence (6), timeout (240) {
     waypoint[0] = Vec3 (5, 0, cruise_z);
-    waypoint[1] = Vec3 (5, 5, cruise_z);
-    waypoint[2] = Vec3 (0, 5, cruise_z);
+    waypoint[1] = Vec3 (5, 4, cruise_z);
+    waypoint[2] = Vec3 (0, 4, cruise_z);
     waypoint[3] = Vec3 (0, 0, cruise_z);
 }
 
@@ -98,7 +98,7 @@ bool Mission::arrived (const MissionInput& in) const {
 bool Mission::in_path (const Vec3& p) const {
     Vec3 d = Vec3 (target.x - leg_src.x, target.y - leg_src.y, 0);
     float length = d.norm ();
-    if (length < .05f) return Vec3 (p.x - target.x, p.y - target.y, 0).norm () <= .4f;
+    if (length < .05f) return planar_distance (p, target) <= .4f;
     float rx = p.x - leg_src.x, ry = p.y - leg_src.y;
     float along = (rx * d.x + ry * d.y) / length;
     float cross = fabsf (rx * d.y - ry * d.x) / length;
@@ -120,7 +120,7 @@ void Mission::descend (const MissionInput& in, float dt) {
     control.world_cmd.z = control.body_cmd.z = vz;
 
     // Require half a second of continuous contact before stopping.
-    bool down = in.position.z <= .06f && fabsf (in.velocity.z) < .08f;
+    bool down = !in.clearance_above_floor && in.position.z <= .06f && fabsf (in.velocity.z) < .08f;
     stable_sec = down ? stable_sec + dt : 0;
     if (stable_sec < .5f) return;
     stop_mot = true;
@@ -179,13 +179,12 @@ void Mission::update (const MissionInput& in, float dt) {
         enter (Hold);
         control.reset ();
     }
-    if (in.low_bat && in.valid_xy && state != Return && state != Land && state != Fault &&
-        state != Hold) {
-        // Empty rectangular indoor fence assumed; return path is the straight line inside it.
+    // A straight shortcut to the launch point may cross occupied space.
+    if (in.low_bat && state != Land && state != Fault && state != Hold) {
         reason = LowBattery;
-        leg_src = in.position;
-        target = Vec3 (origin.x, origin.y, in.position.z);
-        enter (Return);
+        target = in.position;
+        control.reset ();
+        enter (Land);
     }
 
     if (state == Fault || state == Land) {
@@ -202,12 +201,12 @@ void Mission::update (const MissionInput& in, float dt) {
         return;
     }
 
-    if ((state == Track || state == Return) && !in_path (in.position)) {
+    if ((state == Takeoff || state == Track || state == Return) && !in_path (in.position)) {
         fault (Envelope);
         return;
     }
     if (state == Dwell &&
-        Vec3 (in.position.x - target.x, in.position.y - target.y, 0).norm () > .4f) {
+        planar_distance (in.position, target) > .4f) {
         fault (Envelope);
         return;
     }
@@ -220,18 +219,18 @@ void Mission::update (const MissionInput& in, float dt) {
     }
 
     // Each transition clears the timer. Leaving tolerance restarts the dwell.
-    stable_sec = arrived (in) ? stable_sec + dt : 0;
+    stable_sec = in.valid_xy && arrived (in) ? stable_sec + dt : 0;
     switch (state) {
     case Takeoff:
         if (state_sec > 30) return fault (Timeout);
-        if (stable_sec < .5f) return;
+        if (!in.valid_xy || stable_sec < 2.f) return;
         leg_src = Vec3 (origin.x, origin.y, plan.cruise_z);
         next_leg ();
         break;
 
     case Track:
     case Return: {
-        float len = Vec3 (target.x - leg_src.x, target.y - leg_src.y, 0).norm ();
+        float len = planar_distance (target, leg_src);
         if (state_sec > len / plan.limits.speed * 2 + 20) return fault (Timeout);
         if (stable_sec < .5f) return;
         if (state == Track) return enter (Dwell);

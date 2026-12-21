@@ -1,9 +1,13 @@
 #ifndef G9_MISSION_HPP
 #define G9_MISSION_HPP
 #include "Control.hpp"
+#include "../FlightCore.h"
 
 namespace g9 {
-enum MissionState { Idle = 0, Takeoff, Track, Dwell, Land, Done, Fault, Return, Hold };
+enum MissionState {
+    Idle = FC_IDLE, Takeoff = FC_TAKEOFF, Track = FC_TRACK, Dwell = FC_DWELL, Land = FC_LAND,
+    Done = FC_DONE, Fault = FC_FAULT, Return = FC_RETURN, Hold = FC_HOLD
+};
 
 enum FaultReason {
     NoFault = 0,
@@ -31,11 +35,11 @@ struct MissionPlan {
 struct MissionInput {
     Vec3 position, velocity;
     float yaw;
-    bool valid_xy, valid_z, low_bat, crit_bat, manual, estop, ground_start;
+    bool valid_xy, valid_z, low_bat, crit_bat, manual, estop, ground_start, clearance_above_floor;
 
     MissionInput ()
         : yaw (0), valid_xy (false), valid_z (false), low_bat (false), crit_bat (false),
-          manual (false), estop (false), ground_start (false) {}
+          manual (false), estop (false), ground_start (false), clearance_above_floor (false) {}
 };
 
 class Mission {

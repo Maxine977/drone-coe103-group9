@@ -173,16 +173,15 @@ void Navigation::reset () {
     height.reset ();
     has_flow = hasTof = has_baro = has_ext = baro_adj = lifted = false;
     flow_ms = tof_ms = baro_ms = ext_ms = 0;
-    baro_bias = 0;
+    pressure_first = false;
+    clearance = floor_offset = baro_bias = 0;
     rej_flow = rej_range = rej_ext = 0;
 }
 
 bool Navigation::predict (const Quaternion& q, const Vec3& down, float dt) {
     if (!down.valid () || down.dot (down) > 16) return false;
-    Vec3 w = q.rotate (down);
-    // Code accelerometer is -specific_force/g, NOT SI specific force.
-    return x.predict (-gravity * w.x, dt) && y.predict (-gravity * w.y, dt) &&
-           height.predict (gravity * (w.z - 1), dt);
+    Vec3 a = navigation_acceleration (q.rotate (down));
+    return x.predict (a.x, dt) && y.predict (a.y, dt) && height.predict (a.z, dt);
 }
 
 bool Navigation::flow (const Vec3& b, float yaw, float variance, uint32_t now) {
@@ -207,6 +206,23 @@ bool Navigation::flow_world (const Vec3& w, float variance, uint32_t now) {
     return true;
 }
 
+void Navigation::pressure_mode (bool enabled, float reference) {
+    if (enabled && !pressure_first) {
+        height.reset ();
+        baro_bias = reference;
+        baro_adj = true;
+        // A range observed while carrying the disarmed board may be stale.
+        hasTof = hasTof && (int32_t)(baro_ms - tof_ms) <= 120;
+        floor_offset = hasTof ? -clearance : 0;
+    }
+    if (!enabled && pressure_first) {
+        // Resume a surface-relative estimate only after a new range fix.
+        height.reset ();
+        hasTof = lifted = baro_adj = false;
+    }
+    pressure_first = enabled;
+}
+
 bool Navigation::range (float slant, float tilt, uint32_t now, float variance, bool reacquire,
                         float height_delta) {
     if (!finite (slant) || slant < .04f || slant > 4 || !finite (tilt) || tilt < .7f ||
@@ -216,16 +232,36 @@ bool Navigation::range (float slant, float tilt, uint32_t now, float variance, b
         return false;
     }
     float h = slant * tilt + height_delta;
-    if ((!hasTof && !has_baro) ||
-        (reacquire && (!hasTof || !fresh (now, tof_ms, 300)) &&
-         (!has_ext || !fresh (now, ext_ms, 200)))) {
-        height.reset (h);
-        baro_adj = false;
+    if (pressure_first) {
+        // Optical scale follows the local surface. Learn its offset while
+        // pressure is fresh. Never use an unanchored step as a climb.
+        if (has_baro && fresh (now, baro_ms, 200))
+            floor_offset = height.position - h;
+        else {
+            // Rebase the first pair without turning the lens offset into a
+            // velocity innovation. Subsequent deltas use the same surface.
+            bool anchor = hasTof && fresh (now, tof_ms, 120);
+            if (fabsf (height.position - h - floor_offset) > .15f ||
+                (anchor ? !height.observe (h + floor_offset, variance, 0)
+                        : !reacquire || h >= .2f)) {
+                ++rej_range;
+                return false;
+            }
+            if (!anchor) floor_offset = height.position - h;
+        }
+    } else {
+        if ((!hasTof && !has_baro) ||
+            (reacquire && (!hasTof || !fresh (now, tof_ms, 300)) &&
+             (!has_ext || !fresh (now, ext_ms, 200)))) {
+            height.reset (h);
+            baro_adj = false;
+        }
+        if (!height.observe (h, variance, 0)) {
+            ++rej_range;
+            return false;
+        }
     }
-    if (!height.observe (h, variance, 0)) {
-        ++rej_range;
-        return false;
-    }
+    clearance = h;
     lifted = h >= .15f;
     hasTof = true;
     tof_ms = now;
@@ -240,8 +276,14 @@ bool Navigation::barometer (float h, uint32_t now, float variance) {
         baro_bias = h - height.position;
         baro_adj = true;
     }
+    if (pressure_first) {
+        // Before the first surface fix, reject implausible below-pad spikes.
+        if ((!hasTof && h - baro_bias < -.2f) ||
+            fabsf (h - baro_bias - height.position) > .8f) return false;
+        variance = .04f;
+    }
     // TOF anchors slow barometric offset only while a recent range is available.
-    if (hasTof && fresh (now, tof_ms, 120)) {
+    if (!pressure_first && hasTof && fresh (now, tof_ms, 120)) {
         baro_bias += .01f * clamp (h - height.position - baro_bias, -.5f, .5f);
         variance *= 4;
     }

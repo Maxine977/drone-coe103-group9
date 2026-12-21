@@ -124,7 +124,7 @@ static void validation_and_freshness(){
     W w;W::Config c;c.img_lag=201;CHECK(!w.req_reset(c)&&status(w).resets==0);
     c.img_lag=48;CHECK(w.req_reset(c));
     CHECK(!w.submit(frame(9),8));CHECK(!w.submit(frame(8),25));
-    W::Frame f=frame(8);f.range_ms=9;CHECK(!w.submit(f,8));f=frame(8);f.flags=64;CHECK(!w.submit(f,8));
+    W::Frame f=frame(8);f.range_ms=9;CHECK(!w.submit(f,8));f=frame(8);f.flags=128;CHECK(!w.submit(f,8));
     CHECK(w.submit(frame(8),8));CHECK(!w.submit(frame(8),8)&&!w.submit(frame(7),8));
     CHECK(status(w).rej_input==6&&status(w).queued==1&&status(w).fault==W::NoFault);
     CHECK(w.begin(8));compute(w);CHECK(w.finish(8));

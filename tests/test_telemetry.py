@@ -2,10 +2,22 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from groundstation.protocol import Frame
+from groundstation.freshness import annotate
+from groundstation.protocol import Frame, STREAM
 from groundstation.telemetry import decode
 
 class TelemetryGolden(unittest.TestCase):
+    def test_flight_snapshot_is_independently_timed(self):
+        # The first event can precede the first background status sample.
+        current = {'sample_ms':4294967290, 'received_age_ms':12}
+        annotate({'flight':current})
+        self.assertEqual(current['sample_state'], 'current')
+        current['received_age_ms']=3010
+        annotate({'flight':current, 'status':{'sample_ms':3000,'received_age_ms':4}})
+        self.assertEqual(current['sample_state'], 'stale')
+        with self.assertRaisesRegex(ValueError, 'Unsupported flight'):
+            decode(Frame(STREAM,60,1,0,1,bytes([2])+bytes(17)))
+
     def test_firmware_packer_python_schema(self):
         exe=Path(__file__).resolve().parents[1]/'build/host'/('test_telemetry.exe' if sys.platform=='win32' else 'test_telemetry')
         data={}
@@ -28,6 +40,7 @@ class TelemetryGolden(unittest.TestCase):
             50:[31,23,0,34,32,None,1250,8,None,12],
             48:[500,245,247,1024,3072,769],49:[100,200,300,400,500,600,700,None,2000],
             51:[1,0,2,13,125,300,4,60],58:[70001,3,9,70002,65535],
+            60:[1,7,2,1,5,7,255,3,0xffffff90,-100,75,-5,10,30,3],
             59:[-1.5,.5,-105,-28,-186,8,23,4,3,1841],
         }
         timestamps={33:1201,34:1200,35:1206,36:1206,37:1203,38:1202,40:1203,41:1204,42:1205,44:1201,47:1200}

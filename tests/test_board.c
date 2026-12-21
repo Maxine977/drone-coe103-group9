@@ -83,11 +83,11 @@ uint8_t Store_SaveChecked(void){
     Store_Busy=1;++saves;RcLH=RcLV=RcRH=RcRV=0;RcKey=1;RcPending=1;
     /* Foreground is blocked in flash; only interrupts can run, never recurse. */
     for(unsigned i=0;i<40;++i){++FlightMillis;TIM1_UP_IRQHandler();}
-    CHECK(RunState==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);Store_Busy=0;return !flash_fail;
+    CHECK(flight_run(&flight)==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);Store_Busy=0;return !flash_fail;
 }
-static void expect_stopped(void){CHECK(RunState==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);}
-static void ready(void){stop_flight();remote(0,1,0);advance(16,1);CHECK(RunState==STATE_READY);}
-static void run_manual(void){ready();remote(30,0,0);advance(8,0);CHECK(RunState==STATE_RUNNING);}
+static void expect_stopped(void){CHECK(flight_run(&flight)==STATE_STOP);for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);}
+static void ready(void){stop_flight();remote(0,1,0);advance(16,0);CHECK(flight_run(&flight)==STATE_READY);}
+static void run_manual(void){ready();remote(30,0,0);advance(8,0);CHECK(flight_run(&flight)==STATE_RUNNING);}
 static void queue_sample(uint8_t type,uint16_t seq,const uint8_t *payload,uint8_t length,uint32_t stamp){
     uint8_t b[32]={0};uint16_t crc=0xffff;
     b[0]=0x90;b[1]=1;b[2]=type;b[3]=length;b[4]=(uint8_t)seq;b[5]=(uint8_t)(seq>>8);
@@ -214,7 +214,37 @@ static void test_imu_bands(void) {
 #endif
 
 int main(int argc,char **argv){
-#if G9_BENCH_CAPTURE
+#if G9_COMPACT_NAV || G9_DELAYED_NAV
+    (void)argc;(void)argv;
+    flight_initialize();
+    const unsigned delayed=FC_NavigationActive();
+#if G9_DELAYED_NAV
+    CHECK(delayed && !FC_ProfileReady());
+#else
+    CHECK(!delayed && FC_ProfileReady());
+#endif
+    advance(800,1);
+    request(1,0,NULL,0);
+    CHECK(txReply[10]==0 && (txReply[15]&14)==(delayed ? 10 : 6));
+    CHECK(FC_SetParameter(21,1-delayed));
+    CHECK(Flight_ProtocolCommand(FL_ApplyParameters,1)==0);
+    advance(800,1);
+    CHECK(!FC_ProfileReady() && FC_NavigationActive()==delayed);
+    remote(0,1,0);advance(20,1);expect_stopped();
+    CHECK(flight.cause==CauseProfile && Flight_ProtocolCommand(FL_Arm,2)==7);
+    CHECK(FC_SetParameter(21,delayed));
+    CHECK(Flight_ProtocolCommand(FL_ApplyParameters,3)==0);
+    advance(800,1);
+    CHECK(FC_ProfileReady() && FC_State.vertical_valid);
+    run_manual();
+    advance(200,1);
+    CHECK(flight_run(&flight)==STATE_RUNNING && FC_State.vertical_valid);
+    FC_WorkerStatus_t w;
+    FC_NavigationWorkerStatus(FlightMillis,&w);
+    CHECK((w.published>0)==delayed && !w.fault && !w.deadlines);
+    remote(0,2,0);advance(4,0);expect_stopped();
+    return 0;
+#elif G9_BENCH_CAPTURE
     flight_initialize();CHECK(stubBaud==921600);Sensors.ax=100;Sensors.ay=-200;Sensors.gx=32;Sensors.gy=-64;Sensors.gz=16;
     imuMissing=1;Sensors.imu_ready=0;advance(4,0);CHECK(serialReplies==2);
     CHECK(!(txReply[80]&1U)&&!(txReply[81]&1U));expect_stopped();
@@ -223,7 +253,7 @@ int main(int argc,char **argv){
     CHECK(!memcmp(txReply,"G9CP",4)&&txReply[4]==2&&(txReply[5]&1)&&txReply[6]==96);
     for(unsigned i=1;i<=7;++i)CHECK(Flight_ProtocolCommand((uint8_t)i,1)==7);
     RcPending=1;RcKey=1;RcLH=RcLV=RcRH=RcRV=0;advance(8,0);expect_stopped();
-    RunState=STATE_RUNNING;Throttle=70;rate_control();for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);
+    flight.phase=PhaseFlight;Throttle=70;rate_control();for(unsigned i=0;i<4;++i)CHECK(motor[i]==0);
     advance(2,0);expect_stopped();
     stubTxBlocked=1;advance(100,0);CHECK(CaptureDropped>=43);CHECK(((CaptureHead-CaptureTail)&7)==7);
     stubTxBlocked=0;advance(100,0);CHECK(CaptureHead==CaptureTail&&mask==0);
@@ -280,12 +310,12 @@ int main(int argc,char **argv){
     advance(136,0);remote(0,0,0);advance(1,0);CHECK(RcReceived==2&&RcRxGapMax==137&&RcApplyGapMax==137);
     ready();CHECK(Flight_ProtocolCommand(2,2)==0);CHECK(FC_State.mission_active);advance(16,1);
     remote(20,0,0);advance(8,0);CHECK(!FC_State.mission_active); // manual takeover cancels navigation
-    remote(0,2,0);advance(2,0);expect_stopped();CHECK(LastStop==StopRemote); // emergency before other work
-    run_manual();imuMissing=1;advance(24,0);expect_stopped();CHECK(LastStop==StopImu);imuMissing=0;advance(40,1);
-    FlyMode=MODE_ALT;run_manual();rangeMissing=baroMissing=1;advance(3000,1);expect_stopped();CHECK(!FC_State.mission_active);
-    rangeMissing=baroMissing=0;advance(2000,1);FlyMode=MODE_ALT;
-    ready();CHECK(Flight_ProtocolCommand(2,3)==0);advance(600,0);CHECK(!FC_State.mission_active);CHECK(HeightRatePID.Target<0); // RF watchdog not fed by foreground work
-    stop_flight();advance(40,1);run_manual();stubCycles=144000;advance(1,1);expect_stopped();CHECK(LastStop==StopDeadline);
+    remote(0,2,0);advance(2,0);expect_stopped();CHECK(flight.stop==StopRemote); // emergency before other work
+    run_manual();imuMissing=1;advance(24,0);expect_stopped();CHECK(flight.stop==StopImu);imuMissing=0;advance(40,1);
+    flight.selected=flight.mode=MODE_ALT;run_manual();rangeMissing=baroMissing=1;advance(3000,1);expect_stopped();CHECK(!FC_State.mission_active);
+    rangeMissing=baroMissing=0;advance(2000,1);flight.selected=flight.mode=MODE_ALT;
+    ready();CHECK(Flight_ProtocolCommand(2,3)==0);advance(600,0);CHECK(!FC_State.mission_active);CHECK(loops.axis[SpeedClimb].Target<0); // RF watchdog not fed by foreground work
+    stop_flight();advance(40,1);run_manual();stubCycles=144000;advance(1,1);expect_stopped();CHECK(flight.stop==StopDeadline);
     stubCycles=12000;advance(1,1);
     run_manual();MaintenanceBusy=1;advance(1,0);expect_stopped();MaintenanceBusy=0;
     ready();remote(0,2,0);advance(2,0);expect_stopped();CHECK(Flight_ProtocolCommand(5,4)==9);flight_foreground();CHECK(saves==1);advance(16,0);expect_stopped();
@@ -322,22 +352,31 @@ int main(int argc,char **argv){
        An obsolete velocity estimate/integral must not generate tilt targets. */
     advance(2000,1);ready();CHECK(Flight_ProtocolCommand(2,201)==0);advance(600,1);
     CHECK(FC_State.horizontal_valid&&FC_State.mission_active);
-    ForwardRatePID.ErrorInt=20;RightRatePID.ErrorInt=-20;
+    loops.axis[SpeedForward].Integral=20;loops.axis[SpeedRight].Integral=-20;
     flowMissing=1;advance(240,1);
     CHECK(!FC_State.horizontal_valid&&FC_State.mission_active);
-    CHECK(RollPID.Target==0&&PitchPID.Target==0);
-    CHECK(ForwardRatePID.ErrorInt==0&&RightRatePID.ErrorInt==0);
-    CHECK(!ForwardRatePID.Primed&&!RightRatePID.Primed);
+    CHECK(loops.axis[AngleRoll].Target==0&&loops.axis[AnglePitch].Target==0);
+    CHECK(loops.axis[SpeedForward].Integral==0&&loops.axis[SpeedRight].Integral==0);
+    CHECK(!loops.axis[SpeedForward].Primed&&!loops.axis[SpeedRight].Primed);
     advance(400,1);CHECK(FC_State.mission_state==4); // LAND, not the old route
-    CHECK(RollPID.Target==0&&PitchPID.Target==0);
+    CHECK(loops.axis[AngleRoll].Target==0&&loops.axis[AnglePitch].Target==0);
     flowMissing=0;advance(80,1);CHECK(FC_State.horizontal_valid&&FC_State.mission_state==4);
     stop_flight();
     /* A newly invalid vertical solution must clear its integrator before the
-       same phase can run the height PID; STAB fallback remains bounded. */
-    FlyMode=MODE_ALT;run_manual();HeightRatePID.ErrorInt=23;
+       same phase can run the height PID; limited thrust remains latched. */
+    flight.selected=flight.mode=MODE_ALT;run_manual();loops.axis[SpeedClimb].Integral=23;
     rangeMissing=baroMissing=1;advance(240,1);
-    CHECK(VerticalFault&&FlyMode==MODE_STAB&&Throttle==30);
-    CHECK(HeightRatePID.ErrorInt==0&&!HeightRatePID.Primed);
+    CHECK(flight.phase==PhaseLimited&&flight.mode==MODE_ALT&&Throttle<=30);
+    int fallback=Throttle;
+    CHECK(Flight_ProtocolTelemetry(60,bytes,&length,&sample) && length==18 && sample==FlightMillis);
+    CHECK(bytes[0]==1 && bytes[1]==PhaseLimited && bytes[2]==MODE_ALT && bytes[3]==MODE_ALT);
+    CHECK(bytes[4]==CauseVertical && !(bytes[7]&1U) && bytes[16]==fallback);
+    CHECK(!Flight_Stopped());
+    CHECK(Flight_ProtocolCommand(4,202)==7);
+    remote(82,4,0);advance(12,0);
+    CHECK(flight.phase==PhaseLimited&&flight.mode==MODE_ALT&&Throttle==fallback);
+    remote(0,0,0);advance(84,0);CHECK(flight.phase==PhaseLimited&&Throttle==fallback);
+    CHECK(loops.axis[SpeedClimb].Integral==0&&!loops.axis[SpeedClimb].Primed);
     stop_flight();rangeMissing=baroMissing=0;
     /* Real main must integrate the calibrated gyro over a 32ms optical burst,
        rather than using the gyro at its delayed endpoint. Keep motors stopped. */
@@ -549,13 +588,151 @@ int main(int argc,char **argv){
         Sensors.ay=43;Sensors.ax=-32;rangeMissing=0;stubHeight=.477f;
         advance(2000,0);CHECK(FC_State.horizontal_valid);
     }
+    /* 21 Dec. Pilot selected POS via K3/K4 before READY. The first
+       useful range arrived after the pressure spike had aged out Z. */
+    for(unsigned mode=0;mode<2;mode++){
+        CHECK(FC_SetParameter(21,(float)mode) && FC_ApplyParameters());
+        FC_ResetEstimator();AttitudeSeeded=0;
+        rangeMissing=0;stubHeight=0;stubPress=101325;advance(480,1);
+        CHECK(FC_NavigationActive()==mode);
+        flight.selected=flight.mode=MODE_ALT;
+        remote(0,3,0);advance(8,0);CHECK(flight.mode==MODE_STAB);
+        remote(0,4,0);advance(8,0);CHECK(flight.mode==MODE_ALT);
+        remote(0,4,0);advance(8,0);CHECK(flight.mode==MODE_POS);
+        ready();CHECK(flight.mode==MODE_POS);
+        remote(76,0,0);advance(16,0);CHECK(flight_run(&flight)==STATE_RUNNING);
+        stubPress+=mode?40:30;
+        for(unsigned j=0;j<8;j++){
+            remote(76,0,0);advance(80,0);
+            CHECK(flight.mode==MODE_POS&&flight.phase!=PhaseLimited&&!FC_State.mission_active);
+            if(j>=3)CHECK(!FC_State.vertical_valid && flight.phase==PhaseInertial && Throttle>30 && Throttle<=72 &&
+                          loops.axis[AngleRoll].Target==0 && loops.axis[AnglePitch].Target==0);
+        }
+        CHECK(FC_State.baro_age_ms>500);
+        CHECK(loops.axis[SpeedClimb].Primed && loops.axis[SpeedClimb].Integral<30);
+        remote(76,3,0);advance(4,0);CHECK(flight.mode==MODE_POS);
+        stubHeight=.103f;rangeMissing=0;
+        for(unsigned j=0;j<112;j++) {
+            int before=Throttle;
+            advance(1,0);
+            if(!j)CHECK(!FC_State.vertical_valid);
+            CHECK(Throttle<=before+4);
+        }
+        CHECK(FC_State.vertical_valid&&FC_State.baro_age_ms>500&&flight.mode==MODE_POS);
+        stubPress=101325;advance(200,1);
+        CHECK(FC_State.baro_age_ms<140&&flight.mode==MODE_POS);
+        CHECK(flight.phase!=PhaseLimited&&!FC_State.mission_active);
+        FC_State.horizontal_valid=1;CHECK(!horizontal_control());
+        stop_flight();
+        /* A missing sensor is distinct from live near-field zeros. */
+        rangeMissing=1;advance(400,1);flight.selected=flight.mode=MODE_ALT;run_manual();
+        stubPress+=40;advance(320,1);
+        CHECK(flight.phase==PhaseLimited&&flight.mode==MODE_ALT&&Throttle<=30);
+        stubPress=101325;advance(220,1);
+        CHECK(flight.phase==PhaseLimited&&FC_State.vertical_valid);
+        remote(0,2,0);advance(8,0);expect_stopped();CHECK(flight.mode==MODE_ALT);
+        rangeMissing=0;stubHeight=0;
+        for(unsigned fault=0;fault<6;fault++){
+            stubPress=101325;baroMissing=rangeMissing=0;
+            advance(420,1);flight.selected=flight.mode=MODE_ALT;run_manual();stubPress+=28;
+            for(unsigned j=0;j<5;j++){remote(65,0,0);advance(72,0);}
+            CHECK(flight.phase==PhaseInertial && !FC_State.vertical_valid && Throttle>30 && Throttle<=72);
+            if(fault==0)remote(0,0,0);
+            if(fault==1)rangeMissing=1;
+            if(fault==2)baroMissing=1;
+            if(fault==3)remote(0,2,0);
+            if(fault==4)for(unsigned j=0;j<14;j++){remote(65,0,0);advance(72,0);}
+            advance(230,0); /* fault 5 loses the remote */
+            if(fault==3){expect_stopped();CHECK(flight.stop==StopRemote);}
+            else {
+                CHECK(flight.phase==PhaseLimited && Throttle<=30 && flight.phase!=PhaseInertial);
+                remote(95,4,0);advance(8,0);CHECK(flight.phase==PhaseLimited && Throttle<=30);
+                advance(2100,1);expect_stopped();CHECK(flight.stop==StopVertical);
+            }
+        }
+        stubPress=101325;baroMissing=rangeMissing=0;stubHeight=.477f;advance(1000,1);
+    }
+    /* Settings are acknowledged only while stopped. Flight commands must
+       not switch vertical reference or start a route on a running board. */
+    remote(0,G9_RC_BARO,0);advance(1,0);CHECK(AutoBaro);
+    CHECK(Flight_ProtocolTelemetry(32,bytes,&length,&sample) && (bytes[7]&12)==12);
+    CHECK(Flight_ProtocolCommand(9,501)==0 && !AutoBaro);
+    flight.selected=flight.mode=MODE_ALT;run_manual();remote(0,0,0);advance(24,1);
+    CHECK(fabsf(Height)<3 && Flight_ProtocolCommand(2,502)==7);
+    CHECK(Flight_ProtocolCommand(10,503)==7);
+    stubHeight=1.25f;advance(120,1);CHECK(fabsf(Height)<3);
+    stubHeight=.25f;advance(240,1);CHECK(fabsf(Height)<3);
+    CHECK(!FC_State.mission_active && flight_run(&flight)==STATE_RUNNING);
+    stop_flight();
+    /* Reproduce first flow acquisition below 15 cm with a large measured velocity. */
+    FC_State.horizontal_valid=FC_State.mission_active=1;
+    FC_State.mission_state=1;FC_State.range_age_ms=8;Sensors.range_m=.09f;
+    FC_State.height=.09f;CHECK(!horizontal_control());
+    FC_State.height=.17f;CHECK(!horizontal_control());
+    Sensors.range_m=.17f;CHECK(horizontal_control());
+    FC_State.mission_state=6;CHECK(!horizontal_control());
+    FC_State.mission_active=0;FC_Refresh(FlightMillis);
+    /* Mode changes cannot discard hover effort or turn a held climb into throttle. */
+    flight.selected=flight.mode=MODE_ALT;
+    run_manual();
+    loops.axis[SpeedClimb].Integral=38;
+    remote(45,3,0);advance(1,0);CHECK(flight.mode==MODE_ALT);
+    remote(45,4,0);advance(1,0);
+    CHECK(flight.mode==MODE_POS && loops.axis[SpeedClimb].Integral>35);
+    remote(45,3,0);advance(1,0);
+    CHECK(flight.mode==MODE_ALT && loops.axis[SpeedClimb].Integral>35);
+    stop_flight();CHECK(Flight_Stopped());
+    /* A stale READY cannot authorize a new flight on link recovery. */
+    ready();advance((unsigned)FC_Parameter(16)+2,0);
+    expect_stopped();CHECK(flight.stop==StopRc);
+    remote(70,0,0);advance(8,0);expect_stopped();
+    remote(0,0,0);advance(16,0);
+    ready();CHECK(Flight_ProtocolCommand(FL_StartMission,520)==0);
+    advance(64,1);
+    CHECK(flight.mode==MODE_POS && flight.selected==MODE_ALT);
+    CHECK(Flight_ProtocolCommand(FL_CancelMission,521)==0);
+    advance(4,0);
+    CHECK(!FC_State.mission_active && flight.mode==MODE_ALT && HoldHeight);
+    remote(0,3,0);advance(4,0);CHECK(flight.mode==MODE_ALT);
+    CHECK(Flight_ProtocolCommand(FL_Land,522)==0);
+    advance(40,1);CHECK(flight.phase==PhaseDescent);
+    remote(28,0,0);advance(4,0);
+    CHECK(!FC_State.mission_active && flight.mode==MODE_ALT && loops.axis[SpeedClimb].Target>0);
+    advance(4,0);
+    remote(78,0,0);
+    CHECK(Flight_ProtocolTelemetry(60,bytes,&length,&sample) && bytes[13]==28);
+    advance(4,0);
+    CHECK(Flight_ProtocolTelemetry(60,bytes,&length,&sample) && bytes[13]==78);
+    advance((unsigned)FC_Parameter(16)+12,0);
+    CHECK(flight.phase==PhaseSafeLand && flight.cause==CauseRadio);
+    remote(85,4,0);advance(4,0);
+    CHECK(flight.phase==PhaseSafeLand && loops.axis[SpeedClimb].Target<0);
+    CHECK(Flight_ProtocolCommand(FL_CancelMission,523)==7);
+    remote(0,2,0);advance(4,0);expect_stopped();
+    flight.selected=flight.mode=MODE_STAB;
+    run_manual();remote(0,4,0);advance(4,0);
+    CHECK(flight.mode==MODE_STAB && Flight_ProtocolCommand(FL_Land,524)==7);
+    stop_flight();
+    /* K4 cancellation must not reselect POS after a ground-station start in ALT. */
+    flight.selected=flight.mode=MODE_ALT;
+    ready();CHECK(Flight_ProtocolCommand(FL_StartMission,525)==0);
+    advance(24,1);remote(0,4,0);advance(4,0);
+    CHECK(!FC_State.mission_active && flight.selected==MODE_ALT && flight.mode==MODE_ALT);
+    remote(0,2,0);advance(10,0);expect_stopped();
+    memset(NRF24L01_RxPacket,0,32);
+    NRF24L01_RxPacket[0]=0x11;NRF24L01_RxPipe=0;radioPending=1;
+    flight_foreground();
+    CHECK(NRF24L01_TxPacket[0]==0x12 && NRF24L01_TxPacket[26]==STATE_STOP);
+    CHECK(NRF24L01_TxPacket[28]==0xa1 && NRF24L01_TxPacket[29]==PhaseStopped);
+    CHECK(NRF24L01_TxPacket[31]==((StopRemote<<4)|MODE_ALT));
+    advance(4,0);
     /* Exercise deadline boundaries separately from the timed gyro ramp. */
-    FlyMode=MODE_ALT;
-    stubCycles=12000;run_manual();CHECK(LastStop==StopNone);
-    stubCycles=72000;advance(2,1);CHECK(RunState==STATE_RUNNING);
-    stubCycles=71999;advance(1,1);stubCycles=72000;advance(2,1);CHECK(RunState==STATE_RUNNING);
+    flight.selected=flight.mode=MODE_ALT;
+    stubCycles=12000;run_manual();CHECK(flight.stop==StopNone);
+    stubCycles=72000;advance(2,1);CHECK(flight_run(&flight)==STATE_RUNNING);
+    stubCycles=71999;advance(1,1);stubCycles=72000;advance(2,1);CHECK(flight_run(&flight)==STATE_RUNNING);
     advance(1,1);expect_stopped();stubCycles=12000;
-    CHECK(Flight_ProtocolCommand(0,1)==0 && LastStop==StopDeadline);
+    CHECK(Flight_ProtocolCommand(0,1)==0 && flight.stop==StopDeadline);
     uint8_t diag[18],size;uint32_t stamp;
     CHECK(Flight_ProtocolTelemetry(48,diag,&size,&stamp) && size==18 && (diag[17]>>4)==StopDeadline);
     printf("PASS actual main foreground/ISR: %u checks, IMU calls %lu\n",checks,(unsigned long)imuCalls);return 0;

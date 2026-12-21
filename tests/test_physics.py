@@ -13,6 +13,57 @@ from research.model_validation import REFERENCE,validate
 
 ROOT=Path(__file__).resolve().parents[1]
 class PhysicsTests(unittest.TestCase):
+    def test_alt_takeoff_with_pressure_step_and_blind_range(self):
+        # Use a separate board instance per process. The first real range
+        # depends on rotor thrust, so a controller stuck at 30% cannot pass.
+        script = """
+import sys
+import numpy as np
+from dataclasses import replace
+from sim.physics import Board, Sensors
+from sim.rigid_body import Parameters, RigidBody
+
+wash, stick, worker, bias, voltage = map(float, sys.argv[1:])
+
+class LaunchBoard(Board):
+    def step(self, now, values, missing):
+        if values[6] < .080:
+            values[6] = 0.
+        if now > 1020 and values[6] < .14:
+            values[7] += wash
+        return super().step(now, values, missing)
+
+model = replace(Parameters(), accel_bias_g=(0., 0., bias))
+plant = RigidBody(model)
+board = LaunchBoard()
+board.configure(5, .477, patch={21:int(worker)})
+sensors = Sensors(model, 9)
+pwm = np.zeros(4)
+blind = fixed = False
+for ms in range(1, 3201):
+    plant.step(pwm, .001, voltage)
+    if ms % 100 == 0:
+        board.lib.Board_Remote(int(stick) if 1000 <= ms < 2500 else 0, 0, 0, int(ms == 800))
+    out = sensors.step(board, plant, ms, voltage)
+    pwm = out[4:8]
+    if ms < 1000:
+        continue
+    lift = -plant.position[2] - model.ground_clearance_m
+    assert out[0] == 2 and board.lib.Board_Mode() == 1 and not out[37], (ms, out)
+    if not out[31]:
+        assert not fixed and out[29] <= 72, (ms, out)
+        blind = True
+    elif blind:
+        assert lift >= .05 and board.input[6] >= .080, (ms, lift, out)
+        fixed = True
+    assert lift < .5
+assert blind and fixed and lift > .05 and out[31], (lift, out)
+"""
+        for case in [(28, 55, 0, 0, 3.55), (30, 76, 1, 0, 3.55), (40, 75, 0, -.02, 3.55)]:
+            with self.subTest(case=case):
+                subprocess.run([sys.executable, '-X', 'utf8', '-c', script, *map(str, case)],
+                               cwd=ROOT, check=True, timeout=30)
+
     def test_physical_validation_and_wrench_signs(self):
         p=Parameters();body=RigidBody(p)
         base=np.ones(4)*2000
@@ -86,13 +137,15 @@ class PhysicsTests(unittest.TestCase):
     def test_actual_main_flow_loss_disables_horizontal_feedback(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            result=self._run(root,'flow-loss','--seconds','16','--side','.3','--fault','flow','--fault-at','8',
+            # The new two-second launch dwell moves the first leg 1.5 s later.
+            result=self._run(root,'flow-loss','--seconds','18','--side','.3','--fault','flow','--fault-at','9.5',
                              '--parameter-patch','examples/physics-controller-candidate.json')
             self.assertFalse(result['mission_done']);self.assertEqual(result['completed_nodes'],0)
             self.assertIn('HOLD',result['visited_states']);self.assertIn('LAND',result['visited_states'])
             self.assertIsNotNone(result['board_stop_s'])
             with (root/'flow-loss/trajectory.csv').open(encoding='utf-8-sig',newline='') as f:rows=list(csv.DictReader(f))
-            invalid=[r for r in rows if float(r['t'])>8 and r['horizontal_valid']=='0' and r['run_state']=='2']
+            self.assertTrue(any(r['state']=='TRACK' and float(r['t'])<9.5 for r in rows))
+            invalid=[r for r in rows if float(r['t'])>9.5 and r['horizontal_valid']=='0' and r['run_state']=='2']
             self.assertGreater(len(invalid),100)
             for r in invalid:
                 self.assertIn(r['state'],('HOLD','LAND'))
@@ -107,14 +160,15 @@ class PhysicsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);patch=root/'delayed.json'
             patch.write_text(json.dumps({'21':1,'22':48,'23':100}),encoding='utf-8')
-            result=self._run(root,'delayed-loss','--seconds','16','--side','.3','--fault','flow','--fault-at','8',
+            result=self._run(root,'delayed-loss','--seconds','18','--side','.3','--fault','flow','--fault-at','9.5',
                              '--yaw-deg','90','--seed','17','--parameter-patch',str(patch))
             self.assertFalse(result['mission_done']);self.assertFalse(result['model_is_measured'])
             self.assertIn('HOLD',result['visited_states']);self.assertIn('LAND',result['visited_states'])
             self.assertIsNotNone(result['board_stop_s'])
             with (root/'delayed-loss/trajectory.csv').open(encoding='utf-8-sig',newline='') as f:rows=list(csv.DictReader(f))
-            healthy=[r for r in rows if 5<float(r['t'])<8 and r['horizontal_valid']=='1']
-            invalid=[r for r in rows if float(r['t'])>8 and r['horizontal_valid']=='0' and r['run_state']=='2']
+            healthy=[r for r in rows if 5<float(r['t'])<9.5 and r['horizontal_valid']=='1']
+            self.assertTrue(any(r['state']=='TRACK' and float(r['t'])<9.5 for r in rows))
+            invalid=[r for r in rows if float(r['t'])>9.5 and r['horizontal_valid']=='0' and r['run_state']=='2']
             self.assertGreater(len(healthy),100);self.assertGreater(len(invalid),80)
             for row in invalid:
                 self.assertIn(row['state'],('HOLD','LAND'))

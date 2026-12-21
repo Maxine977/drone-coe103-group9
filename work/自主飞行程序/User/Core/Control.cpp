@@ -59,15 +59,17 @@ MixResult mix (float t, float r, float p, float y) {
         o.saturated = true;
         return o;
     }
-    float u[4] = {t + r + p + y, t - r + p - y, t + r - p - y, t - r - p + y};
+    float u[4];
+    quad_demands (t, r, p, y, u);
     for (unsigned i = 0; i < 4; ++i) {
         o.motor[i] = clamp (u[i], 0, 100);
         if (o.motor[i] != u[i]) o.saturated = true;
     }
     o.throttle = (o.motor[0] + o.motor[1] + o.motor[2] + o.motor[3]) * .25f;
-    o.roll = (o.motor[0] - o.motor[1] + o.motor[2] - o.motor[3]) * .25f;
-    o.pitch = (o.motor[0] + o.motor[1] - o.motor[2] - o.motor[3]) * .25f;
-    o.yaw = (o.motor[0] - o.motor[1] - o.motor[2] + o.motor[3]) * .25f;
+    Vec3 actual = quad_axes (o.motor);
+    o.roll = actual.x;
+    o.pitch = actual.y;
+    o.yaw = actual.z;
     return o;
 }
 

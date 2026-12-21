@@ -16,7 +16,7 @@ static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t){
     ++commands;if(command==Stop){++stops;FC_StopMission();}return Ok;
 }
 static uint8_t Flight_ProtocolTelemetry(uint8_t group,uint8_t* p,uint8_t* length,uint32_t* sample){
-    if(group!=StatusGroup)return 0;*length=1;p[0]=73;*sample=100;return 1;
+    if(group!=StatusGroup && group!=FlightGroup)return 0;*length=1;p[0]=73;*sample=100;return 1;
 }
 static Frame request(uint8_t type,uint16_t sequence,uint32_t sample=100,uint16_t session=42){
     Frame q;q.type=type;q.sequence=sequence;q.time_ms=sample;q.session=session;return q;
@@ -168,7 +168,28 @@ static void publication_transaction(unsigned action){
         CHECK(process(request(Hello,0,now,43),now).payload[0]==Ok&&FL_Session()==43);
     }
 }
+static void transition_delivery() {
+    initialize();
+    Frame q=request(Subscribe,1);
+    q.length=2;
+    q.payload[0]=0;
+    q.payload[1]=20;
+    CHECK(process(q).payload[0]==Ok);
+    FL_FlightChanged();
+    FL_FlightChanged();
+    CHECK(!FL_StreamTick(119) && !FL_StreamTake(0));
+    CHECK(!FL_StreamTick(120) && FL_StreamTake(0));
+    uint8_t packet[32];
+    FL_StreamEncode(packet);
+    Frame r;
+    CHECK(decode(packet,r) && r.type==FlightGroup && r.sequence==1);
+    CHECK(!FL_StreamTick(140) && FL_StreamTake(0));
+    FL_StreamEncode(packet);
+    CHECK(decode(packet,r) && r.type==StatusGroup && r.sequence==2);
+}
+
 int main(){
+    transition_delivery();
     binding();
     lifecycle();boundaries();for(unsigned action=0;action<3;++action)publication_transaction(action);
     std::printf("PASS %u deferred external checks; Service=%u C job=%u bytes\n",checks,unsigned(sizeof(Service)),unsigned(sizeof(FL_ExternalJob_t)));return 0;

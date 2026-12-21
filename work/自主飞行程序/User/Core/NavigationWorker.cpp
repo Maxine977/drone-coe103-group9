@@ -13,12 +13,12 @@ bool NavigationWorker::Config::valid () const {
 NavigationWorker::Frame::Frame ()
     : time (0), range_ms (0), baro_ms (0), ext_ms (0), ext_token (0), world_down (0, 0, 1), yaw (0),
       tilt (1), slant (0), range_tilt (1), down_x (0), down_y (0), range_delta (0),
-      barometer (0), ext_var (.01f), optical (), opt_span (8),
+      barometer (0), ext_var (.01f), pressure_ref (0), optical (), opt_span (8),
       flags (0) {
 }
 
 NavigationWorker::Publication::Publication ()
-    : pos_var (0), time (0), epoch (0), sequence (0), flow_ms (0), flow_end_ms (0), range_ms (0),
+    : pos_var (0), clearance (0), time (0), epoch (0), sequence (0), flow_ms (0), flow_end_ms (0), range_ms (0),
       baro_ms (0), ext_ms (0), ext_token (0), flow_ok (0), rej_flow (0), rej_queue (0), ext_ok (0),
       rej_ext (0), rej_range (0), present (0), valid_xy (0), valid_z (0), has_flow (0),
       has_range (0), has_baro (0), has_ext (0), pred_res (0), range_res (0), baro_res (0),
@@ -70,7 +70,7 @@ bool NavigationWorker::check_age (uint32_t now) {
 
 bool NavigationWorker::submit (const Frame& frame, uint32_t now) {
     if (fault != NoFault) return false;
-    if ((frame.flags & ~63U) || !fresh (now, frame.time, MaximumAgeMs) ||
+    if ((frame.flags & ~127U) || !fresh (now, frame.time, MaximumAgeMs) ||
         (has_push && int32_t (frame.time - last_push) <= 0) ||
         ((frame.flags & Range) && !fresh (frame.time, frame.range_ms, 120)) ||
         ((frame.flags & Barometer) && !fresh (frame.time, frame.baro_ms, 200))) {
@@ -174,12 +174,13 @@ void NavigationWorker::predict () {
         has_pred = true;
     }
     pred_ms = work.time;
+    Vec3 a = navigation_acceleration (world);
     AxisFilter height = nav.height;
-    if (!height.predict (gravity * (world.z - 1), float (span) / 1000.0f)) {
+    if (!height.predict (a.z, float (span) / 1000.0f)) {
         delayed.invalidate ();
         return;
     }
-    if (!delayed.predict (work.time, -gravity * world.x, -gravity * world.y, nav.flow_alt (height.position),
+    if (!delayed.predict (work.time, a.x, a.y, nav.flow_alt (height.position),
                           work.yaw, work.tilt, nav.tof_ms, nav.hasTof,
                           (work.flags & Stopped) && nav.unaided (work.time),
                           FlowView (work.down_x, work.down_y, height.velocity)))
@@ -217,6 +218,7 @@ void NavigationWorker::external () {
 }
 
 void NavigationWorker::snapshot () {
+    result.clearance = nav.clearance;
     result.position = nav.position ();
     result.velocity = nav.velocity ();
     result.world_vel = delayed.meas_vel;
@@ -261,9 +263,10 @@ NavigationWorker::Phase NavigationWorker::step () {
         stage = Vertical;
         break;
     case Vertical:
+        nav.pressure_mode (work.flags & PressureFirst, work.pressure_ref);
         if (work.flags & Range)
             result.range_res = nav.range (work.slant, work.range_tilt, work.range_ms, RangeVar,
-                                          (work.flags & StableRange) && (work.flags & Stopped),
+                                          (work.flags & StableRange) && (work.flags & (Stopped | PressureFirst)),
                                           work.range_delta) ? 1 : 0;
         if (work.flags & Barometer)
             result.baro_res = nav.barometer (work.barometer, work.baro_ms) ? 1 : 0;

@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id), $$=s=>[...document.querySelectorAll(s)]
 const titles={overview:'飞行监测',sensors:'传感器与控制环',mission:'航线任务',parameters:'参数与标定',recordings:'记录与回放'};
 const states=['待机','起飞','航段跟踪','航点停留','降落','完成','故障','返航','等待观测'];
 const fastGroups={position_control:'位置环',scope_roll:'横滚角速度',scope_pitch:'俯仰角速度',scope_yaw:'偏航角速度',scope_accel:'三轴加速度',scope_gyro:'三轴陀螺仪'};
-const groups={...fastGroups,status:'飞行状态',attitude:'姿态',raw_imu:'IMU 原始计数',navigation:'位置与速度 / SI',target:'位置环目标 / SI',motors:'电机与混控',flow:'光流与测距',timing:'运行耗时',rate_control:'角速度环',velocity_control:'速度环',magnetic:'磁场',barometer:'气压与高度',attitude_control:'姿态环',link:'通信统计',origin:'任务原点',calibrated_imu:'标定后 IMU',resources:'遥控间隔与栈水位',phases:'中断分相位耗时',sensor_health:'传感器启动与采样',navigation_health:'延迟融合与观测队列',flow_health:'光流拒收与陀螺预计算'};
+const groups={...fastGroups,flight:'飞行阶段与操纵输入',status:'飞行状态',attitude:'姿态',raw_imu:'IMU 原始计数',navigation:'位置与速度 / SI',target:'位置环目标 / SI',motors:'电机与混控',flow:'光流与测距',timing:'运行耗时',rate_control:'角速度环',velocity_control:'速度环',magnetic:'磁场',barometer:'气压与高度',attitude_control:'姿态环',link:'通信统计',origin:'任务原点',calibrated_imu:'标定后 IMU',resources:'遥控间隔与栈水位',phases:'中断分相位耗时',sensor_health:'传感器启动与采样',navigation_health:'延迟融合与观测队列',flow_health:'光流拒收与陀螺预计算'};
 groups.zero_health='微调与静置校准';
 function zeroDetail(v){
   if(!v)return '暂无有效微调回读。请确认飞控支持第 59 组。';
@@ -18,7 +18,7 @@ function zeroDetail(v){
     v.zero_mode===1?v.zero_count+' / 1024':reason].filter(Boolean).join(' · ');
 }
 let state={},token='',catalog=[],catalogCount=undefined,parameterValues={},parameterEdits={},calibrationReport=null,activeView='overview',renderBusy=false;
-let mission={waypoints:[[5,0,.477],[5,5,.477],[0,5,.477],[0,0,.477]],cruise_height:.477,speed:.2,acceleration:.3,dwell:2,fence:6,timeout:240};
+let mission={waypoints:[[5,0,.477],[5,4,.477],[0,4,.477],[0,0,.477]],cruise_height:.477,speed:.2,acceleration:.3,dwell:2,fence:6,timeout:240};
 const format=(v,n=2)=>v==null||!Number.isFinite(v)?'—':v.toFixed(n);
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const delta=(a,b)=>((a-b+2147483648)>>>0)-2147483648;
@@ -96,7 +96,7 @@ function drawMap(id,plan,path=[],origin={x_m:0,y_m:0}){
   }
   add('text',{x:left-32,y:13,fill:'var(--muted)','font-size':12},'x 前 / m');
   add('text',{x:width-2,y:height-3,'text-anchor':'end',fill:'var(--muted)','font-size':12},'y 右 / m');
-  add('polyline',{points:points.map(p=>`${px(p)},${py(p)}`).join(' '),fill:'none',stroke:'var(--muted)','stroke-width':1.5,'stroke-dasharray':'5 4'});
+  add('polyline',{points:[...points,points[0]].map(p=>`${px(p)},${py(p)}`).join(' '),fill:'none',stroke:'var(--muted)','stroke-width':1.5,'stroke-dasharray':'5 4'});
   points.forEach((p,i)=>{if(i&&p[0]===points[0][0]&&p[1]===points[0][1])return;add('circle',{cx:px(p),cy:py(p),r:3,fill:'var(--surface)',stroke:'var(--muted)'});add('text',{x:px(p)+7,y:py(p)-7,fill:'var(--muted)','font-size':12},i===0?'起点':i);});
   if(path.length){
     add('polyline',{points:path.map(p=>`${px(p).toFixed(2)},${py(p).toFixed(2)}`).join(' '),
@@ -302,7 +302,12 @@ function render(){
   if(!state.latest)return;
   const status=latest('status'),nav=latest('navigation'),target=latest('target'),timing=latest('timing'),resources=latest('resources'),stats=state.statistics||{};
   const mode=state.mode==='simulation'?'离线仿真':state.mode==='live'?'实机':state.mode==='replay'?'记录回放':'未连接';
-  $('connection-state').textContent=mode+(state.connected?(fresh('status')?' · 已连接':' · 数据过期'):'');$('mode-label').textContent=mode;
+  const flight=latest('flight');
+  const liveFlight=fresh('flight') && flight.schema===1 && !(flight.control&128);
+  const flightNewer=liveFlight && (!fresh('status') ||
+      state.latest.flight.received_age_ms <= state.latest.status.received_age_ms);
+  const run=flightNewer ? Math.min(2,flight.phase) : fresh('status') ? status.run_state : null;
+  $('connection-state').textContent=mode+(state.connected?(run!=null?' · 已连接':' · 数据过期'):'');$('mode-label').textContent=mode;
   $('stop').disabled=!state.connected||!state.owner;
   syncTools();
   const zeroBusy=state.zero_result==='QUEUED';
@@ -318,21 +323,40 @@ function render(){
   };
   $('zero-status').textContent=!state.connected?'未连接':!state.zero_supported?'当前固件不支持静置校准':zeroMsg[state.zero_result]||state.zero_result||'停机 · 拆桨 · 水平静置约 2 秒';
   $$('[data-command]').forEach(e=>e.disabled=!state.connected||!state.owner||Boolean(state.unresolved)||Boolean(state.saving));
+  const start=document.querySelector('[data-command="2"]');
+  start.disabled ||= !fresh('status') || status.run_state!==1 || run!==1;
+  const selectable=fresh('status') && (status.flags&1024);
+  text($('auto-height'),selectable ? '自主测高 · '+(status.flags&2048?'气压优先，激光辅助':'激光优先，气压辅助') : '自主测高优先级未知或固件不支持');
+  for(const id of [9,10]){
+    const button=document.querySelector('[data-command="'+id+'"]');
+    button.disabled ||= !selectable || status.run_state!==0;
+  }
   $('uncertain').hidden=state.unresolved==null;
   const recordingError=state.recording?.error;
   const logError=recordingError && `记录失败，数据不完整：${recordingError}（丢失 ${state.recording.dropped} 条）`;
+  const phases=['停机','准备','起飞','起飞 · 惯性测速','飞行','下降','保护降落','保护限推'];
+  const causes=['','气压突变','水平观测失效','遥控超时','电池欠压','测高失效','任务降落','请核对参数 21'];
+  const modes=['STAB','ALT','POS'];
+  if(state.navigation_profiles===1)causes[7]='当前固件要求参数 21 为 0';
+  if(state.navigation_profiles===2)causes[7]='当前固件要求参数 21 为 1';
+  const selected=modes[flight.selected_mode], effective=modes[flight.effective_mode];
+  const phaseLabel=liveFlight && Math.min(2,flight.phase)===run ? [phases[flight.phase],selected===effective?effective:selected+' → '+effective,
+    causes[flight.cause],flight.phase>=2?'基础油门 '+flight.collective_percent+'%':''].filter(Boolean).join(' · ') : '';
+  const missionState=flightNewer ? flight.mission_state : status.mission_state;
+  const activity=run==null?'遥测过期，当前状态未知':missionState===0?
+    ['停机','准备','手动控制'][run]:(states[missionState]||'等待状态');
   const info = state.mode==='simulation'?'离线仿真 · 使用模拟传感器和速度响应':
     state.mode==='replay'?'正在回放记录，实时连接已断开':state.connected?
-    `${state.owner?'可控制':'只读'} · ${fresh('status')?(states[status.mission_state]||'等待状态'):'遥测过期，当前状态未知'}`:
+    [state.owner?'可控制':'只读',phaseLabel && !missionState?'':activity].filter(Boolean).join(' · '):
     '打开右上角的连接设置，选择串口或离线仿真。';
   const warning = [state.error,logError,state.connected && state.stream_warning].filter(Boolean).join(' · ');
-  text($('finding'),warning || info);
-  $('finding').classList.toggle('error',Boolean(warning));
-  $('finding').title=warning || info;
+  text($('finding'),[info, phaseLabel, warning].filter(Boolean).join(' · '));
+  $('finding').classList.toggle('error',Boolean(warning || (phaseLabel && (flight.phase>=6 || flight.cause===7))));
+  $('finding').title=$('finding').textContent;
   numeric('roll',fresh('attitude')?latest('attitude').roll_deg:null);
   numeric('pitch',fresh('attitude')?latest('attitude').pitch_deg:null);
   numeric('position-error',validNav(1)&&fresh('navigation')&&fresh('target')&&nav.x_m!=null&&target.x_m!=null?Math.hypot(nav.x_m-target.x_m,nav.y_m-target.y_m):null,3);
-  numeric('height',validNav(2)&&fresh('navigation')?nav.height_m:null,3);numeric('battery',fresh('status')?status.battery_v:null);
+  numeric('height',validNav(2)&&fresh('navigation')?nav.height_m:null,status.flags&256?3:1);numeric('battery',fresh('status')?status.battery_v:null);
   $('progress').textContent=fresh('status')?`${status.completed} / ${state.mission?.waypoints.length||'—'}`:'—';
   $('mission-state').textContent=fresh('status')?(states[status.mission_state]||'未知'):'等待有效状态';
   text($('nav-fresh'),paused?'轨迹已暂停':!state.latest.navigation?'等待位置样本':
@@ -361,7 +385,7 @@ function render(){
     }
     const pairs=[['中断最大耗时',timing.isr_max_us==null?'—':timing.isr_max_us+' µs'],['超期次数',timing.overruns??'—'],['总线错误',timing.bus_errors??'—'],['请求 / 重试',`${stats.sent||0} / ${stats.retries||0}`],['坏帧 / 丢弃字节',`${stats.bad_crc||0} / ${stats.discarded||0}`],['时钟往返',stats.clock_rtt_ms==null?'—':format(stats.clock_rtt_ms,1)+' ms'],['RC 接收最大间隔',resources.rc_rx_gap_max_ms==null?'—':resources.rc_rx_gap_max_ms+' ms'],['RC 控制更新最大间隔',resources.rc_apply_gap_max_ms==null?'—':resources.rc_apply_gap_max_ms+' ms'],['栈未触及字节',resources.stack_free_bytes==null?'—':resources.stack_free_bytes+' / '+resources.stack_size_bytes]];
     const stopCauses=['—','控制中断超时','导航数据超时','导航提交失败','IMU 未就绪或超时','姿态解算异常','倾角超过 70°','高度失效超时','遥控失联超时','已着陆','低电压着陆','失联着陆','遥控器急停','地面站急停','任务停机','维护停机'];
-    pairs.push(['最近停机原因',fresh('resources')?stopCauses[resources.flags>>>12]:'—']);
+    pairs.push(['最近停机原因',liveFlight && (!fresh('resources') || state.latest.flight.received_age_ms<=state.latest.resources.received_age_ms)?stopCauses[flight.stop_code]:fresh('resources')?stopCauses[resources.flags>>>12]:'—']);
     const link=$('link-values');
     if(!link.children.length) link.innerHTML=pairs.map(([k])=>`<dt>${k}</dt><dd></dd>`).join('');
     pairs.forEach(([,v],i)=>text(link.children[2*i+1],state.source_simulation&&(i<3||i>=6)?'未做板上测量':v));
@@ -433,7 +457,7 @@ on('imu-zero',async()=>{
   await action('command',{command:8},{quiet:true});
 });
 on('disconnect',()=>action('disconnect'));on('stop',()=>action('command',{command:0}));on('claim',()=>action('claim'));on('retry',()=>action('retry'));
-$$('[data-command]').forEach(e=>e.onclick=()=>action('command',{command:Number(e.dataset.command)}).then(async()=>{if(Number(e.dataset.command)>=5)parameterValues=await action('parameter_read',{ids:catalog.filter(p=>p.category===$('parameter-category').value).map(p=>p.id)},{quiet:true});renderParameters();}).catch(()=>{}));
+$$('[data-command]').forEach(e=>e.onclick=()=>action('command',{command:Number(e.dataset.command)}).then(async()=>{if(Number(e.dataset.command)>=5 && Number(e.dataset.command)<=7)parameterValues=await action('parameter_read',{ids:catalog.filter(p=>p.category===$('parameter-category').value).map(p=>p.id)},{quiet:true});renderParameters();}).catch(()=>{}));
 $('schedule').onchange=()=>{
   const mode=$('schedule').value,rate=$('poll-rate');
   const scope=['roll','pitch','yaw','accel','gyro'].includes(mode);

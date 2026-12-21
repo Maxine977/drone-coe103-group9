@@ -140,11 +140,11 @@ API int Board_SerialRead(uint8_t bytes[32]){
     if(!bytes||!wire_tx_ready)return 0;
     memcpy(bytes,wire_tx,32);wire_tx_ready=0;return 32;
 }
-API int Board_Parameter(uint16_t id,float value){if(RunState!=STATE_STOP)return 0;return FC_SetParameter(id,value);}
+API int Board_Parameter(uint16_t id,float value){if(flight_run(&flight)!=STATE_STOP)return 0;return FC_SetParameter(id,value);}
 API int Board_Apply(void){return Flight_ProtocolCommand(6,0);}
 API int Board_Plan(const FC_Plan_t *plan){return FC_SetPlan(plan);}
 API int Board_Command(uint8_t cmd){return Flight_ProtocolCommand(cmd,0);}
-API int Board_Mode(void){return FlyMode;}
+API int Board_Mode(void){return flight.mode;}
 API void Board_Remote(int8_t lv,int8_t rh,int8_t rv,uint8_t key){
     memset(NRF24L01_RxPacket,0,32);NRF24L01_RxPacket[0]=0x10;NRF24L01_RxPacket[2]=(uint8_t)lv;
     NRF24L01_RxPacket[3]=(uint8_t)rh;NRF24L01_RxPacket[4]=(uint8_t)rv;NRF24L01_RxPacket[5]=key;NRF24L01_RxPipe=0;radio_pending=1;
@@ -156,14 +156,14 @@ API int Board_Step(uint32_t now,const float values[15],uint32_t missing,float ou
     memset(nav_step,0,sizeof(nav_step));nav_parent=0;
     memcpy(observation,values,sizeof(observation));disabled=missing;flow_taken=0;FlightMillis=now;
     flight_foreground();TIM1_UP_IRQHandler();flight_foreground();
-    out[0]=(float)RunState;out[1]=(float)FC_State.mission_state;out[2]=(float)FC_State.waypoint;out[3]=(float)FC_State.completed;
+    out[0]=(float)flight_run(&flight);out[1]=(float)FC_State.mission_state;out[2]=(float)FC_State.waypoint;out[3]=(float)FC_State.completed;
     for(unsigned i=0;i<4;++i)out[4+i]=(float)motor[i];
     out[8]=FC_State.x;out[9]=FC_State.y;out[10]=FC_State.height;out[11]=FC_State.vx;out[12]=FC_State.vy;out[13]=FC_State.climb;
     out[14]=FC_State.roll;out[15]=FC_State.pitch;out[16]=FC_State.yaw;
     out[17]=FC_State.target_x;out[18]=FC_State.target_y;out[19]=FC_State.target_height;
     out[20]=FC_State.command_forward;out[21]=FC_State.command_right;out[22]=FC_State.command_climb;
-    out[23]=RollPID.Target;out[24]=PitchPID.Target;out[25]=YawPID.Target;
-    out[26]=RollRatePID.Out;out[27]=PitchRatePID.Out;out[28]=YawRatePID.Out;out[29]=(float)Throttle;
+    out[23]=loops.axis[AngleRoll].Target;out[24]=loops.axis[AnglePitch].Target;out[25]=loops.axis[AngleYaw].Target;
+    out[26]=loops.axis[RateRoll].Out;out[27]=loops.axis[RatePitch].Out;out[28]=loops.axis[RateYaw].Out;out[29]=(float)Throttle;
     out[30]=(float)FC_State.horizontal_valid;out[31]=(float)FC_State.vertical_valid;out[32]=(float)FC_State.mission_reason;
     out[33]=(float)flow_taken;out[34]=(float)FC_State.rejected_flow;out[35]=(float)FC_State.rejected_range;
     out[36]=FC_State.accel_weight;out[37]=(float)FC_State.mission_active;out[38]=(float)FC_State.stop_motors;out[39]=BatteryVoltage;

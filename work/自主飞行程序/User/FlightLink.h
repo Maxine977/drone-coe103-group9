@@ -1,6 +1,22 @@
 #ifndef G9_FLIGHT_LINK_H
 #define G9_FLIGHT_LINK_H
 #include <stdint.h>
+
+/* Shared command IDs for the board C dispatcher and the C++ wire service. */
+enum FL_Command {
+    FL_Stop,
+    FL_Arm,
+    FL_StartMission,
+    FL_CancelMission,
+    FL_Land,
+    FL_SaveParameters,
+    FL_ApplyParameters,
+    FL_DiscardParameters,
+    FL_ZeroImu,
+    FL_LaserPrimary,
+    FL_BaroPrimary
+};
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -9,6 +25,7 @@ typedef uint8_t (*FL_CmdFn) (uint8_t cmd, uint16_t seq);
 typedef uint8_t (*FL_DataFn) (uint8_t group, uint8_t payload[18], uint8_t *len, uint32_t *stamp);
 void FL_Bind (FL_CmdFn cmd, FL_DataFn data);
 void FL_Init (void);
+void FL_FlightChanged (void);
 /* ISR-owned service. Foreground delivers whole frames through a bounded mailbox. */
 uint8_t FL_Process (const uint8_t request[32], uint8_t response[32], uint32_t now, uint8_t stopped);
 uint8_t FL_ProcessOn (const uint8_t request[32], uint8_t response[32], uint32_t now,

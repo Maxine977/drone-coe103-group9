@@ -17,6 +17,9 @@ typedef struct {
     uint8_t sensor_ready, sensor_seen;
     uint16_t flags;
     uint8_t run_state, fly_mode, squal, observation, motion, mag_flags;
+    uint32_t phase_since;
+    uint8_t phase, selected, cause, stop, transitions, control, collective;
+    int8_t stick[4];
     int16_t imu[6], mag[3], pwm[4], dx, dy;
     float battery, gyro[3], acceleration[3], mag_calibrated[3], mag_norm, declination;
     float rates[9], angles[9], velocities[9]; /* axis-major target, actual, output */

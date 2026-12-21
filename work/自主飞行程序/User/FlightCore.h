@@ -1,6 +1,14 @@
 #ifndef G9_FLIGHT_CORE_H
 #define G9_FLIGHT_CORE_H
 #include <stdint.h>
+/* An unmodified board project must also fit below the configuration pages. */
+#if defined(STM32F10X_MD) && !G9_BENCH_CAPTURE && !defined(G9_DELAYED_NAV) &&                      \
+    !defined(G9_COMPACT_NAV)
+#define G9_COMPACT_NAV 1
+#endif
+#if (G9_COMPACT_NAV || G9_DELAYED_NAV) && !defined(G9_SYNCHRONOUS_DELAYED)
+#define G9_SYNCHRONOUS_DELAYED 0
+#endif
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -22,6 +30,18 @@ typedef struct {
 
 extern FC_State_t FC_State;
 
+enum FC_MissionPhase {
+    FC_IDLE,
+    FC_TAKEOFF,
+    FC_TRACK,
+    FC_DWELL,
+    FC_LAND,
+    FC_DONE,
+    FC_FAULT,
+    FC_RETURN,
+    FC_HOLD
+};
+
 typedef struct {
     uint32_t missing, window, optical, innovation;
     uint16_t prepared;
@@ -40,9 +60,9 @@ typedef struct {
 enum { FC_CONFIG_BYTES = 348 };
 
 void FC_Init (void);
+uint8_t FC_ProfileReady (void);
 void FC_ResetEstimator (void);
-/* Enable once at boot, before Timer_Init. Parameter21 still selects delayed
- * navigation; synchronous standalone users do not call this function. */
+/* Called before Timer_Init. Fixed images require parameter 21 to match. */
 void FC_EnableNavigationWorker (void);
 uint8_t FC_NavigationActive (void);
 /* ISR/short saved-PRIMASK critical section, with compiler memory barriers. */
@@ -89,14 +109,17 @@ uint8_t FC_BoardRange (float slant, uint32_t now, uint8_t stable);
 uint8_t FC_Barometer (float relative_m, uint32_t now);
 uint8_t FC_GyroSample (uint32_t sample_ms, float gx_rad, float gy_rad, float gz_rad);
 void FC_PrepGyro (uint32_t next_ms);
-uint8_t FC_FlowGyro (uint32_t optical_ms, uint16_t interval_ms, float *gx_rad, float *gy_rad, float *gz_rad);
+uint8_t FC_FlowGyro (uint32_t optical_ms, uint16_t interval_ms, float *gx_rad, float *gy_rad,
+                     float *gz_rad);
 void FC_FlowGap (void); /* missing/uncertain burst: reset flow LPF, retain navigation aging */
 uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t observation, uint8_t motion,
-                 uint32_t shutter, float dt, float gx_rad, float gy_rad, float gz_rad, uint32_t now);
+                 uint32_t shutter, float dt, float gx_rad, float gy_rad, float gz_rad,
+                 uint32_t now);
 /* FC_Flow: 0 rejected, 1 fused, 2 queued. Only fused observations update health. */
 uint8_t FC_Magnetic (float mx, float my, float mz, float norm, float declination, float dt);
 uint8_t FC_External (float x, float y, float h, float variance, uint32_t sample_ms, uint32_t now);
 void FC_Refresh (uint32_t now);
+void FC_PressureMode (uint8_t enabled, float reference);
 uint8_t FC_StartMission (uint32_t now, uint8_t low_battery);
 void FC_StopMission (void);
 void FC_MissionTick (uint32_t now, float dt, uint8_t low_battery, uint8_t critical_battery);

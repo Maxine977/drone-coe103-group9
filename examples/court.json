@@ -1,0 +1,8 @@
+{
+  "width_m": 0.01,
+  "pitch_m": 5.0,
+  "dot_pitch_m": 0.04,
+  "origin_m": [0.0, 0.0],
+  "contrast": 3.0,
+  "quality": 118
+}

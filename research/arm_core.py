@@ -37,6 +37,8 @@ BOUND_BINARY='4b2fe63a56aceede37ee6bc42d8f6feedf2688b30a7614726d466fbb5b2c1329'
 # AC6 fromelf: fuse takes Optical in r0, loads the worker directly (r8 or r9).
 # Pin both addresses and check the embedded filter layout against DWARF.
 WORKER_BINARIES={
+    # Three queued/active frames now include the gravity vector and range offset.
+    '6c8cbb578de1ad5bde19c75799dc60922153d513dfcd382dec010b542ba94846':(0x20000fb0,0x08007c01,3704,924),
     '5c18b4bc7512a35c598b2a7d0229c6d1e19a20d6d1dbe0b751770bef0a119931':(0x20000f90,0x080078c5),
     'd2f033994785646d927e668cd1a38c3946d79b7d1c8668e182ca678ff91d8c09':(0x20000f14,0x0800862d),
     'be58ff63cc0288c43c0498996caa4d7e76531596c19c0215f1dd7449452fa98d':(0x20000f14,0x0800860d),
@@ -129,9 +131,10 @@ class ArmCore:
         if embedded:
             workers=elf.get_section_by_name('.symtab').get_symbol_by_name('_ZL16navigationWorker') or []
             layout=self.layout.get('NavigationWorker',{})
+            worker_size, delayed_offset = embedded[2:] or (3668, 888)
             if (len(workers)!=1 or workers[0]['st_info']['type']!='STT_OBJECT' or
-                    workers[0]['st_value']!=embedded[0] or workers[0]['st_size']!=3668 or
-                    layout.get('bytes')!=3668 or layout['fields'].get('delayed')!=888 or
+                    workers[0]['st_value']!=embedded[0] or workers[0]['st_size']!=worker_size or
+                    layout.get('bytes')!=worker_size or layout['fields'].get('delayed')!=delayed_offset or
                     self.functions['fuse']!=embedded[1]):
                 raise ValueError('Unexpected navigation worker binding')
             self.object_address=workers[0]['st_value']+layout['fields']['delayed']

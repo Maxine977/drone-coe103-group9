@@ -68,7 +68,7 @@ template <unsigned N> bool GyroHistory<N>::mean (uint32_t opt_ms, float win_ms, 
 template class GyroHistory<144>;
 template class GyroHistory<72>;
 
-bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView& view) {
+bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView& view, float *step) {
     unsigned mode = s.observation >> 6;
     const uint8_t min_qual[3] = {0x19, 0x46, 0x55};
     const uint32_t max_shut[3] = {0xff80, 0xff80, 0x025998};
@@ -108,7 +108,11 @@ bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView
         gap ();
         return false;
     }
-    float sigma = .02f + .1f * s.height / (float (s.quality) * .04f + 1);
+    // Inverting the two horizontal projections has singular values 1 and
+    // 1/dz. Both axes share one variance, so use the larger amplification.
+    float scale = depth / dz;
+    if (step) *step = scale * config.rad_count / s.dt;
+    float sigma = .02f + .1f * scale / (float (s.quality) * .04f + 1);
     // Only tighten the optical noise term. Delayed fusion separately accounts
     // for count quantization and uncertainty in the exposure geometry.
     if (s.height < .15f || s.range_age > .064f || s.dt > .012f || spin2 > 1 ||
@@ -118,10 +122,13 @@ bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView
         ++streak;
     if (streak >= 16) sigma *= .5f;
     else if (streak >= 8) sigma *= .75f;
-    // A rotating image with an off-axis texture centroid can look like
-    // translation. Budget 0.1 rad RMS centroid offset; never lock v to zero.
-    float yaw_err = .1f * s.height * s.gyro.z;
-    variance = sigma * sigma + yaw_err * yaw_err;
+    // A stripe can move the tracked centroid off-axis even with high SQUAL.
+    // Yaw gives tangential motion, climb gives radial motion. At level the
+    // two terms are orthogonal for one feature. Keep the yaw allowance;
+    // budget 0.2 for radial flow near a stripe (research/court_study.py).
+    float yaw_err = .1f * scale * s.gyro.z;
+    float up_err = .2f * view.climb;
+    variance = sigma * sigma + yaw_err * yaw_err + up_err * up_err;
     ++accepted;
     return true;
 }
@@ -150,13 +157,13 @@ bool FlowVelocity::update (const FlowSample& s, float yaw) {
 bool FlowStream::ingest (const FlowSample& s, const FlowGeometryMean& geom, uint32_t stamp) {
     if (primed && (stamp - last_ms != 8U || s.dt != .008f)) gap ();
     last_ms = stamp;
-    if (!convert (s, flow_arm (), geom.view)) return false;
+    float step;
+    if (!convert (s, flow_arm (), geom.view, &step)) return false;
     Vec3 world = geom.world (raw);
 
     // One increment is the difference of two rounded endpoints. Its raw
     // variance is 1/6 count^2. Propagate through the LPF; ignoring negative
     // correlation between adjacent increments gives a conservative bound.
-    float step = config.rad_count * s.height / s.dt;
     float noise = step * step / 6;
     if (primed && config.cut_hz > 0) {
         float alpha = s.dt / (s.dt + 1 / (2 * pi * config.cut_hz));

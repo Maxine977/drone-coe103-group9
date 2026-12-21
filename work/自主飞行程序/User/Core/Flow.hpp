@@ -85,9 +85,9 @@ public:
     // state before blending so heading changes cannot mix different bases.
     bool update (const FlowSample& s, float yaw = 0);
     // Quality-gated raw conversion without mixing different measurement windows.
-    // Updates raw/variance/counters; does not advance the low-pass state.
+    // Optional worst-axis speed per count for the caller's noise model.
     bool convert (const FlowSample& s, const Vec3& arm = flow_arm (),
-                  const FlowView& view = FlowView ());
+                  const FlowView& view = FlowView (), float *step = 0);
 
 private:
     uint8_t streak;

@@ -95,6 +95,13 @@ int main(){
     CHECK(h.observe(sample(-4,-3),320,32));CHECK(h.accepted==1);
     float sigma=.02f+.1f*.5f/5,quantum=.5f*.001f/.032f;
     CHECK(near(h.meas_var,sigma*sigma+quantum*quantum/6));
+    // The delayed path uses climb during exposure, not at packet receipt.
+    DelayedHorizontal rise;
+    CHECK(rise.configure(c,48,10));
+    for(unsigned t=8;t<=96;t+=8)
+        CHECK(rise.predict(t,0,0,.5f,0,1,t,true,false,FlowView(0,0,t<=48?.5f:0)));
+    CHECK(rise.observe(sample(),96,32));
+    CHECK(near(rise.meas_var-h.meas_var,.01f));
     CHECK(h.fwd_axis().obs_end()==320&&h.right_axis().obs_end()==320);
     CHECK(!h.observe(sample(-4,-3),320,32));CHECK(h.accepted==1);
     CHECK(!h.predict(320,0,0,.5f,0,1,320,true)&&h.valid());

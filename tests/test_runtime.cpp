@@ -121,6 +121,26 @@ static void flow_model() {
     CHECK(stream.ingest(s,geom,168)&&stream.filtered.x>0&&stream.variance<first);
     CHECK(stream.ingest(s,geom,184)&&stream.filtered.x==0&&stream.variance==first);
 
+    // A high-quality, off-centre stripe can look like horizontal motion
+    // during a vertical manoeuvre. Its uncertainty must survive a long streak.
+    geom.view.climb=.5f;
+    for(unsigned t=192;t<=400;t+=8) CHECK(stream.ingest(s,geom,t));
+    CHECK(stream.variance>=.01f && stream.filtered.norm()==0);
+    geom.view.climb=-.5f;
+    float rise=stream.variance;
+    CHECK(stream.ingest(s,geom,408)&&fabsf(stream.variance-rise)<1.e-6f);
+
+    // For pure roll the right axis has the largest one-count displacement.
+    // Compare the bound against a finite difference, including camera offset.
+    float quantum;
+    FlowView view(0,.6f,0);
+    CHECK(f.convert(s,flow_arm(),view,&quantum));
+    float right=f.raw.y;
+    s.dy=1;
+    CHECK(f.convert(s,flow_arm(),view));
+    CHECK(fabsf(right-f.raw.y-quantum)<1.e-6f);
+    CHECK(quantum>1.5f*s.height*f.config.rad_count/s.dt);
+
     for(int i=-32768;i<=32768;++i){
         float a=i*(pi/16384),sn,cs;
         sin_cos(a,sn,cs);

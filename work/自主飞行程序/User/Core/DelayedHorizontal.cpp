@@ -93,14 +93,14 @@ bool DelayedHorizontal::convert (const FlowSample& input, uint32_t opt_ms, uint1
     s.height = mean.eff_alt;
     s.tilt_cos = 1;
     s.range_age = mean.range_age;
-    if (!conv.convert (s, flow_arm (), mean.view)) {
+    float count_vel;
+    if (!conv.convert (s, flow_arm (), mean.view, &count_vel)) {
         ++rej_opt;
         return false;
     }
     // Increment = difference of two quantized endpoints: variance 1/6 count^2
     // if endpoint fractions are independent/uniform. Adjacent windows remain
     // temporally correlated; this diagonal inflation is not a full noise model.
-    float count_vel = mean.eff_alt * conv.config.rad_count / dt;
     Vec3 velocity = mean.world (conv.raw);
     result.vx = velocity.x;
     result.vy = velocity.y;

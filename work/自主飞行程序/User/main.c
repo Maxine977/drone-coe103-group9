@@ -1715,7 +1715,9 @@ void TIM1_UP_IRQHandler (void) {
                 hold_position ();
             uint8_t learn = good_flow_ticks >= FlowLockTicks && flight.phase == PhaseFlight &&
                             fabsf (gz) < 30 && !LH && !RH && !RV;
-            loops.pos_mode = flight.mode == MODE_POS;
+            loops.pos_mode = flight.mode != MODE_POS ? HorizontalAssist :
+                (FC_State.mission_state == FC_TRACK || FC_State.mission_state == FC_DWELL ||
+                 FC_State.mission_state == FC_RETURN) ? HorizontalWaypoint : HorizontalPosition;
             PID_Horizontal (&loops, ForwardVel, RightVel, learn, ManualTilt);
         }
     }

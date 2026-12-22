@@ -1,4 +1,5 @@
 #include "PID.h"
+#include "FlightCore.h"
 #include "Core/Control.hpp"
 
 using g9::Pid;
@@ -180,7 +181,7 @@ void PID_Rates (ControlBank *bank, float gx, float gy, float gz, int16_t collect
     }
 }
 
-void PID_Horizontal (ControlBank *bank, float forward, float right, uint8_t learn, float limit_deg) {
+FC_STAGE void PID_Horizontal (ControlBank *bank, float forward, float right, uint8_t learn, float limit_deg) {
     PID_t *p = bank->axis;
     p[SpeedForward].Actual = forward;
     p[SpeedRight].Actual = right;
@@ -195,8 +196,10 @@ void PID_Horizontal (ControlBank *bank, float forward, float right, uint8_t lear
         float extra = tracking ? g9::clamp (10 * speed.Ki, 0, .01f) : 0;
         // At rest 120 controller units correspond to about 0.32 m/s.
         float boost = tracking ? g9::clamp (.02f - speed.Kp, 0, speed.Kp / 3) : 0;
-        // Both sources of POS velocity commands use the same gain.
-        if (bank->pos_mode)
+        // Stronger velocity feedback on waypoint legs also brakes corner drift.
+        if (bank->pos_mode == HorizontalWaypoint)
+            boost = 2 * speed.Kp;
+        else if (bank->pos_mode)
             boost = speed.Kp * (float (ManualTilt) / (FullSpeedUnits * .02f) - 1);
         bool integrate = learn && !bank->clipped;
         bank->applied_kp[i - SpeedForward] = speed.Kp + boost;

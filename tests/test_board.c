@@ -438,7 +438,7 @@ int main(int argc,char **argv){
     CHECK(FC_State.horizontal_valid&&FC_State.mission_state==FC_TAKEOFF);
     for(unsigned i=1;i<=10;++i){stubHeight=.8f+.02f*i;advance(80,1);}
     CHECK(FC_State.mission_state==FC_TRACK&&FC_State.target_x>4.9f);
-    CHECK(loops.pos_mode&&fabsf(loops.applied_kp[0]-loops.axis[SpeedForward].Kp*1.875f)<.00001f);
+    CHECK(loops.pos_mode==HorizontalWaypoint&&fabsf(loops.applied_kp[0]-loops.axis[SpeedForward].Kp*3)<.00001f);
     CHECK(Flight_ProtocolTelemetry(61,bytes,&length,&sample));
     CHECK((bytes[8]+256*bytes[9])==1500&&(bytes[16]+256*bytes[17])==1500);
     // One lost exposure resets confidence. Hold still while acquiring,

@@ -25,6 +25,7 @@ typedef struct {
 extern "C" {
 #endif
 enum { ManualTilt = 15, ManualTiltRate = 4 * ManualTilt, FullSpeedUnits = 400 };
+enum HorizontalMode { HorizontalAssist, HorizontalPosition, HorizontalWaypoint };
 enum LoopId {
     RateRoll,
     RatePitch,

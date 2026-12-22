@@ -170,14 +170,15 @@ static volatile uint16_t SaveSequence;
 static volatile uint32_t StreamDrops;
 static uint32_t LinkDrops, RadioReceived, RadioSent, RadioErrors, RateMs, AngleMs, VelocityMs;
 
-/* The factory transmitter sends one command every 100 ms. Keep a symmetric
- * guard around that slot for radio traffic addressed to the ground station. */
-enum { RcRadioPeriodMs = 100, RcRadioGuardMs = 5 };
-
-static uint8_t radio_rc_slot (uint32_t now) {
+/* Both 100 ms and 50 ms handsets use these slots. Budget the 4 ms TX
+ * watchdog and foreground jitter. After a missed legacy heartbeat yield
+ * unsolicited traffic. Keep command replies moving to free the STOP path. */
+static uint8_t radio_reserved (uint32_t now, uint8_t stream) {
     if (!RcRxSeen) return 0;
-    uint32_t phase = (now - LastRcReceivedMs) % RcRadioPeriodMs;
-    return phase < RcRadioGuardMs || phase >= RcRadioPeriodMs - RcRadioGuardMs;
+    uint32_t age = now - LastRcReceivedMs;
+    uint32_t phase = age % G9_RC_PERIOD_MS;
+    return phase < 6 || phase >= G9_RC_PERIOD_MS - 10 ||
+           (stream && age >= 2 * G9_RC_PERIOD_MS && age < 500);
 }
 static uint8_t MagAccepted;
 static const float FlowUnitToMps = 0.00266493f;
@@ -1080,19 +1081,23 @@ static void receive_link (const uint8_t packet[32], uint8_t source) {
 }
 
 /* Only pipe 1 crosses the USB bridge. Keep cached replies in v1 format. */
-static void link_foreground (uint32_t now) {
-    uint8_t tx = NRF24L01_SendPoll (now), byte, packet[32];
+static void radio_poll (uint32_t now) {
+    uint8_t tx = NRF24L01_SendPoll (now);
     if (tx == 1)
         ++RadioSent;
     else if (tx)
         ++RadioErrors;
+}
+
+static void link_foreground (uint32_t now) {
+    uint8_t byte, packet[32];
     if (ReplyPending || ExternalReplyPending) {
         uint8_t normal = ReplyPending != 0, source = normal ? ReplySource : ExternalReplySource,
                 sent = 0;
         uint8_t *reply = normal ? LinkReply : ExternalReply;
         if (source == 1) {
             if (Serial_TryWrite (reply, 32)) sent = 1;
-        } else if (!NRF24L01_IsBusy () && (source != 3 || !radio_rc_slot (now))) {
+        } else if (!NRF24L01_IsBusy () && (source != 3 || !radio_reserved (now, 0))) {
             memcpy (NRF24L01_TxAddress, source == 3 ? NRF24L01_PcAddress : NRF24L01_RxAddress, 5);
             memcpy (NRF24L01_TxPacket, reply, 32);
             if (source == 3) bridge_pack (NRF24L01_TxPacket);
@@ -1146,7 +1151,7 @@ static void stream_foreground (uint32_t now) {
     if (LinkPending || ReplyPending || ExternalReplyPending || MaintenanceBusy || Store_Busy)
         return;
     /* Leave the pending sample in its slot during a reply or RC receive window. */
-    uint8_t busy = NRF24L01_IsBusy () || radio_rc_slot (now);
+    uint8_t busy = NRF24L01_IsBusy () || radio_reserved (now, 1);
     uint32_t mask = lock_irq ();
     uint8_t source = FL_StreamTake (busy);
     unlock_irq (mask);
@@ -1332,12 +1337,10 @@ static void flight_foreground (void) {
     static uint8_t display_slice = 64;
     {
         uint32_t now = FlightMillis;
-        link_foreground (now);
-        if ((uint32_t)(now - battery_ms) >= 50U) {
-            battery_ms = now;
-            battery_sample (AD_GetBatteryVoltage ());
-        }
-        if (NRF24L01_Receive () == 1) {
+        radio_poll (now);
+        /* Service at most one FIFO before granting PC TX. Stop at the
+         * first valid command to preserve one-shot keys in this pass. */
+        for (unsigned i = 0; i < 3 && NRF24L01_Receive () == 1; ++i) {
             ++RadioReceived;
             uint8_t id = NRF24L01_RxPacket[0];
             int8_t lh = (int8_t)NRF24L01_RxPacket[1], lv = (int8_t)NRF24L01_RxPacket[2];
@@ -1397,9 +1400,15 @@ static void flight_foreground (void) {
                     NRF24L01_TxPacket[29] = snapshot.phase;
                     NRF24L01_TxPacket[30] = snapshot.cause;
                     NRF24L01_TxPacket[31] = (snapshot.stop << 4) | snapshot.selected;
-                    NRF24L01_SendStart (now);
+                    NRF24L01_SendStart (FlightMillis);
                 }
+                break;
             }
+        }
+        link_foreground (FlightMillis);
+        if ((uint32_t)(now - battery_ms) >= 50U) {
+            battery_ms = now;
+            battery_sample (AD_GetBatteryVoltage ());
         }
         navigation_foreground ();
         stream_foreground (FlightMillis);

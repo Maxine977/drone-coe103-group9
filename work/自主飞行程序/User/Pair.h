@@ -7,6 +7,7 @@
 #define G9_RF_CH 49
 #define G9_RF_CFG 0x0c  /* CRC16, powered down */
 #define G9_RF_RATE 0x0f /* 2 Mbps, 0 dBm, high LNA gain on nRF24L01 */
+enum { G9_RC_PERIOD_MS = 50 };
 #define G9_RC_ZERO 10
 #define G9_RC_LASER 11
 #define G9_RC_BARO 12

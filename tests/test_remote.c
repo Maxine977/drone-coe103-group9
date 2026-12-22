@@ -25,7 +25,7 @@ static unsigned attempts;
 static uint8_t result = 1;
 uint8_t NRF24L01_Send(void) {
     ++attempts;
-    assert(NRF24L01_TxPacket[0] == 0x11);
+    assert(NRF24L01_TxPacket[0] == 0x11 || NRF24L01_TxPacket[0] == 0x10);
     return result;
 }
 uint8_t GPIO_ReadInputDataBit(GPIO_TypeDef *port, uint16_t pin) {
@@ -146,6 +146,28 @@ int main(void) {
     Flag = 1;
     send_controls();
     assert(!NRF24L01_TxPacket[5] && !NRF24L01_TxPacket[6]);
-    puts("PASS K1, K3-K8 and IMU zero are sent once, token cleared");
+    while (Flag != StatusSlot) sample(1,0,0);
+    send_controls();
+    unsigned previous=attempts;
+    for(unsigned ms=1;ms<=1000;++ms){
+        if(ms%100==1) key_event(4);
+        LV=(int8_t)(ms%91);
+        sample(1,0,0);
+        send_controls();
+        assert(attempts==previous+ms/50);
+        if(ms%50==0){
+            assert(NRF24L01_TxPacket[0]==(ms%100 ? 0x10 : 0x11));
+            assert(NRF24L01_TxPacket[2]==(uint8_t)LV);
+            assert(NRF24L01_TxPacket[5]==(ms%100 ? 0 : 4));
+        }
+    }
+    result=2;
+    key_event(2);
+    send_controls();
+    sample(50,0,0);
+    result=1;
+    send_controls();
+    assert(NRF24L01_TxPacket[5]==2 && KEY==0);
+    puts("PASS 20 Hz fresh sticks, 10 Hz status and STOP on next slot");
     return 0;
 }

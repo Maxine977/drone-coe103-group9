@@ -33,7 +33,9 @@ static void synchronous_reference(unsigned delay,unsigned lag,uint32_t start,flo
         if(k%5==1)f.flags|=W::Range;
         if(k%8==0){f.flags|=W::Barometer;f.baro_ms=f.time-4;f.barometer=.01f*sinf(float(k)*.1f);}
         Vec3 raw(.0001f*sinf(float(k)*.02f),.0002f*cosf(float(k)*.013f),1+.0001f*sinf(float(k)*.03f));
-        f.world_down=q.rotate(raw);f.yaw=FC_State.yaw;f.range_tilt=f.tilt=q.down_body().z;
+        // The estimator uses inertial heading. Published launch-frame yaw
+        // has already been wrapped and may differ by a rounding step.
+        f.world_down=q.rotate(raw);f.yaw=q.euler().z;f.range_tilt=f.tilt=q.down_body().z;
         f.optical.dx=int16_t(int(k%3)-1);f.optical.dy=int16_t(int(k%5)-2);f.optical.motion=128;
         if(k%367==0)f.optical.quality=0;
         if(k%13==0&&k>20){

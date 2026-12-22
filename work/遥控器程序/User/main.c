@@ -12,6 +12,7 @@ uint16_t AD_LH, AD_LV, AD_RH, AD_RV;
 int8_t LH, LV, RH, RV;
 volatile uint8_t KEY;
 
+enum { StatusSlot = 1, StickSlot = 2 };
 volatile uint8_t Flag;
 static volatile uint32_t ticks;
 static uint8_t MessageIndex;
@@ -30,7 +31,7 @@ enum { Normal, Confirm, Waiting, Report };
 
 static void key_event (uint8_t key) {
     if (key == 2) {
-        if (KEY != 2) Flag = 1;
+        if (KEY != 2) Flag = StatusSlot;
         KEY = MessageIndex = key;
         MessageCount = 500;
         page = Normal;
@@ -107,18 +108,23 @@ uint8_t CalculateSuccessRatio (uint8_t SendFlag);
 static void send_controls (void) {
     key_event (Key_GetNum ());
     if (!Flag) return;
+    /* Keep one-shot keys for a status request. STOP owns either slot. */
+    uint32_t mask = __get_PRIMASK ();
+    __disable_irq ();
+    uint8_t heartbeat = Flag == StickSlot && KEY != 2;
     Flag = 0;
-    NRF24L01_TxPacket[0] = 0x11;
+    __set_PRIMASK (mask);
+    NRF24L01_TxPacket[0] = heartbeat ? 0x10 : 0x11;
     NRF24L01_TxPacket[1] = LH;
     NRF24L01_TxPacket[2] = LV;
     NRF24L01_TxPacket[3] = RH;
     NRF24L01_TxPacket[4] = RV;
-    NRF24L01_TxPacket[5] = KEY;
-    NRF24L01_TxPacket[6] = KEY == G9_RC_ZERO ? token : 0;
+    NRF24L01_TxPacket[5] = heartbeat ? 0 : KEY;
+    NRF24L01_TxPacket[6] = !heartbeat && KEY == G9_RC_ZERO ? token : 0;
     SendFlag = NRF24L01_Send ();
     /* Only STOP is safe to repeat after a lost ACK. Keep sending fresh
      * sticks on the normal heartbeat until the radio acknowledges it. */
-    if (KEY != 2 || SendFlag == 1) KEY = 0;
+    if (!heartbeat && (KEY != 2 || SendFlag == 1)) KEY = 0;
     SuccessRatio = CalculateSuccessRatio (SendFlag);
     radio_ok = NRF24L01_ReadReg (NRF24L01_RF_CH) == G9_RF_CH;
 }
@@ -296,10 +302,11 @@ void TIM1_UP_IRQHandler (void) {
         }
 
         Count++;
-        if (Count >= 100) {
+        if (Count == G9_RC_PERIOD_MS && !Flag) Flag = StickSlot;
+        if (Count >= 2 * G9_RC_PERIOD_MS) {
             Count = 0;
 
-            Flag = 1;
+            Flag = StatusSlot;
         }
 
         TIM_ClearITPendingBit (TIM1, TIM_IT_Update);

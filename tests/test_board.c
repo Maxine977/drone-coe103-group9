@@ -61,7 +61,19 @@ static uint8_t radioBusy;
 uint8_t NRF24L01_SendPoll(uint32_t now){(void)now;uint8_t done=radioBusy;radioBusy=0;return done;}
 uint8_t NRF24L01_IsBusy(void){return radioBusy;}
 uint8_t NRF24L01_SendStart(uint32_t now){(void)now;if(radioBusy)return 0;radioBusy=1;++radioSends;return 1;}
-uint8_t NRF24L01_Receive(void){uint8_t p=radioPending;radioPending=0;return p;}
+static uint8_t foreignAhead, queuedPipe;
+uint8_t NRF24L01_Receive(void){
+    if(radioBusy||!radioPending)return 0;
+    if(foreignAhead){
+        if(foreignAhead==2)queuedPipe=NRF24L01_RxPipe;
+        NRF24L01_RxPipe=1;
+        if(!--foreignAhead)radioPending=2;
+        return 1;
+    }
+    if(radioPending==2)NRF24L01_RxPipe=queuedPipe;
+    radioPending=0;
+    return 1;
+}
 void Perf_Init(void){memset((void*)&Perf,0,sizeof(Perf));FlightMillis=0;}
 uint32_t Perf_Begin(void){return 0;}
 void Perf_End(uint32_t start,uint8_t phase){(void)start;(void)phase;Perf.last_cycles=stubCycles;if(stubCycles>Perf.max_cycles)Perf.max_cycles=stubCycles;if(stubCycles>=72000)++Perf.overruns;}
@@ -542,13 +554,13 @@ int main(int argc,char **argv){
             CHECK(radioSends==previous+1&&NRF24L01_TxPacket[0]==0x12);
             CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_RxAddress,5));
         }else if(previous!=radioSends){
-            CHECK(t%100>=4&&t%100<94&&NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x93);
+            CHECK(t%50>=6&&t%50<40&&NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x93);
             CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_PcAddress,5));
             ++pushed;
         }
     }
     /* A pending frame survives the RC guard slot. */
-    CHECK(pushed>=200&&pushed<=230);
+    CHECK(pushed>=150&&pushed<=200);
     queue_sample(13,402,cancel,2,FlightMillis);LinkPending=3;
     advance(10,0);CHECK(NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x91&&NRF24L01_TxPacket[10]==0);
     unsigned quiet=radioSends;advance(24,0);CHECK(quiet==radioSends);
@@ -556,6 +568,21 @@ int main(int argc,char **argv){
     ReplyPending=1;ReplySource=3;LinkReply[0]=0x91;
     quiet=radioSends;flight_foreground();CHECK(quiet==radioSends&&ReplyPending);
     advance(6,0);CHECK(radioSends==quiet+1&&!ReplyPending);
+    /* Even outside the guard, two foreign PC frames followed by RC
+       must win over a pending PC reply. */
+    advance(16,0);
+    ReplyPending=1;
+    memset(NRF24L01_RxPacket,0,32);
+    NRF24L01_RxPacket[0]=0x11;
+    NRF24L01_RxPipe=0;radioPending=1;foreignAhead=2;
+    quiet=radioSends;
+    flight_foreground();
+    CHECK(radioSends==quiet+1 && ReplyPending && NRF24L01_TxPacket[0]==0x12);
+    advance(6,0);CHECK(!ReplyPending);
+    LastRcReceivedMs=0xfffffff0U;
+    for(unsigned dt=90;dt<500;++dt)CHECK(radio_reserved(LastRcReceivedMs+dt,1));
+    CHECK(!radio_reserved(LastRcReceivedMs+123,0));
+    CHECK(!radio_reserved(LastRcReceivedMs+520,1));
     /* Instrumentation uses unsigned clock differences and only real RC input. */
     RcRxGapMax=RcApplyGapMax=0;RcRxSeen=RcSeen=1;
     LastRcReceivedMs=LastRcMs=0xfffffff0UL;FlightMillis=20;

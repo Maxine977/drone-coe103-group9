@@ -205,12 +205,15 @@ static void radio_test(void) {
     for(i=0;i<3;++i) { assert(NRF24L01_Receive()==1);assert(NRF24L01_RxPacket[0]==i+1);assert(NRF24L01_RxPipe==(i==1)); }
     assert(!NRF24L01_Receive()&&rx_flushes==old_flush);
     memcpy(NRF24L01_TxAddress,NRF24L01_PcAddress,5);memset(NRF24L01_TxPacket,0xa5,32);
+    NRF24L01_TxPacket[0]=31;
     assert(NRF24L01_SendStart(0xfffffffeU)&&NRF24L01_IsBusy());assert(!NRF24L01_SendStart(0)&&!NRF24L01_Receive());
+    assert(regs[4][0]==1);
     assert(!memcmp(tx_payload,NRF24L01_TxPacket,32)&&!memcmp(regs[0xa],NRF24L01_PcAddress,5));
     assert(!NRF24L01_SendPoll(1));assert(NRF24L01_SendPoll(2)==4);
     assert(!NRF24L01_IsBusy()&&ce&&regs[0][0]==0x0f&&!memcmp(regs[0xa],NRF24L01_RxAddress,5));
+    NRF24L01_TxPacket[0]=0x12;
     for(i=1;i<=3;++i) {
-        assert(NRF24L01_SendStart(10));regs[7][0]=(uint8_t)(i==1?0x20:i==2?0x10:0x30);
+        assert(NRF24L01_SendStart(10));assert(regs[4][0]==5);regs[7][0]=(uint8_t)(i==1?0x20:i==2?0x10:0x30);
         assert(NRF24L01_SendPoll(11)==i);assert(!NRF24L01_IsBusy()&&rx_flushes==old_flush);
     }
     assert(NRF24L01_SendStart(20));NRF24L01_Init();assert(!NRF24L01_IsBusy());

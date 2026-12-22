@@ -718,6 +718,8 @@ void NRF24L01_UpdateRxAddress(void)
 uint8_t NRF24L01_SendStart(uint32_t now_ms) {
     if(AsyncTxBusy) return 0;
     NRF24L01_W_CE(0);NRF24L01_WriteReg(NRF24L01_STATUS,0x30);NRF24L01_FlushTx();
+    /* Bound PC retries on a weak or absent USB bridge. */
+    NRF24L01_WriteReg(NRF24L01_SETUP_RETR,NRF24L01_TxPacket[0]==31 ? 1 : 5);
     NRF24L01_WriteRegs(NRF24L01_TX_ADDR,NRF24L01_TxAddress,5);
     NRF24L01_WriteRegs(NRF24L01_RX_ADDR_P0,NRF24L01_TxAddress,5);
     NRF24L01_WriteTxPayload(NRF24L01_TxPacket,NRF24L01_TX_PACKET_WIDTH);

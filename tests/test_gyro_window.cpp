@@ -70,6 +70,6 @@ int main(int argc,char **argv){
     sample.motion=128;sample.shutter=100;sample.dt=.032f;sample.height=1;sample.tilt_cos=1;sample.range_age=0;sample.gyro=Vec3(x,y,0);
     CHECK(flow.update(sample));
     // Pure image rotation at the lens implies a translating IMU behind it.
-    CHECK(std::fabs(flow.raw.x+1.08f*y*.012f)<1.08f*.006f);
+    CHECK(std::fabs(flow.raw.x+1.06f*y*.012f)<1.06f*.006f);
     std::printf("PASS %u gyro integration checks; %lu bytes static state\n",checks,(unsigned long)sizeof(h));return 0;
 }

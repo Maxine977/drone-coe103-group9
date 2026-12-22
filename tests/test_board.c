@@ -492,7 +492,7 @@ int main(int argc,char **argv){
     float ct=cosf(FC_State.pitch),st=sinf(FC_State.pitch);
     float depth=(FC_State.height+.012f*(1-ct)-.018f*st)/ct;
     float forward=(-expectedMean*(FC_Parameter(8)*depth+.012f)-st*FC_State.climb)/ct;
-    CHECK(fabsf(FC_State.flow_forward-1.08f*forward)<.0005f);
+    CHECK(fabsf(FC_State.flow_forward-1.06f*forward)<.0005f);
     gyroRamp=0;Sensors.gx=0;stubFlowInterval=8;
     /* Opt-in candidate runs through actual IRQ phases and protocol mailbox. */
     stop_flight();CHECK(FC_SetParameter(21,1)&&FC_SetParameter(22,0)&&FC_SetParameter(23,100));

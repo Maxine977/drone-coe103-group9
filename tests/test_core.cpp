@@ -192,7 +192,7 @@ static void legHeadings() {
     in.valid_xy=false; m.update(in,.008f);
     CHECK(m.state==Hold&&m.yaw_ref==paused);
     in.valid_xy=true;
-    for(int i=0;i<600;++i){
+    for(int i=0;i<680;++i){
         in.yaw=m.yaw_ref; m.update(in,.008f);
         if(fabsf(wrap(in.yaw-pi/2))>.071f)CHECK(m.control.world_cmd.norm()<.001f);
     }
@@ -200,7 +200,7 @@ static void legHeadings() {
     in.position=m.target;
     for(int i=0;i<500&&m.state!=Return;++i)m.update(in,.008f);
     CHECK(m.state==Return);
-    for(int i=0;i<1000;++i){in.yaw=m.yaw_ref;m.update(in,.008f);}
+    for(int i=0;i<1150;++i){in.yaw=m.yaw_ref;m.update(in,.008f);}
     CHECK(near(m.yaw_ref,-pi/2)&&m.control.body_cmd.x>.3f);
     in.position=m.target;
     for(int i=0;i<80;++i)m.update(in,.008f);
@@ -210,12 +210,29 @@ static void legHeadings() {
     CHECK(m.configure(p)&&m.start(in));
     for(int i=0;i<120;++i){
         float before=m.yaw_ref; in.yaw=before; m.update(in,.008f);
-        CHECK(fabsf(wrap(m.yaw_ref-before))<.0043f);
+        CHECK(fabsf(wrap(m.yaw_ref-before))<.0034f);
     }
     CHECK(m.yaw_ref< -3 && m.control.body_cmd.x>0);
 }
 
 static void waypointRecovery() {
+    // COM8: leaving (5,0) along +Y at 42.37 s. Correct a northward
+    // excursion before advancing at cruise speed. Mirror for the other side.
+    for(int d=-1;d<=1;d+=2) {
+        Vec3 corner(5,0,1), target(5,3.5f,1);
+        PositionControl c;
+        Vec3 p(5+d*.184f,.282f,1), v(d*.026f,.156f,0);
+        for(int n=0;n<200;++n) {
+            Vec3 prev=c.world_cmd;
+            CHECK(c.update(p,target,pi/2,.008f,&v,&corner));
+            CHECK((c.world_cmd-prev).norm()<=.002401f&&c.world_cmd.norm()<=.40001f);
+        }
+        CHECK(d*c.world_cmd.x<-.30f&&d*c.body_cmd.y>.30f&&c.world_cmd.y>.15f);
+        c.reset();
+        p.y=0;v.y=0;
+        for(int n=0;n<150;++n)CHECK(c.update(p,corner,pi/4,.008f,&v));
+        CHECK(d*c.world_cmd.x<-.30f&&near(c.world_cmd.y,0));
+    }
     // Equal tangential damping in both directions at a corner.
     for(int d=-1;d<=1;d+=2) {
         PositionControl c;

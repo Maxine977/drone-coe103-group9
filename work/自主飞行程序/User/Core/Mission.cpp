@@ -272,7 +272,8 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     if (turning) {
         if (state_sec > 12) return fault (Timeout);
         float error = wrap (leg_yaw - in.yaw);
-        float step = dt * (pi / 6);
+        // Leave margin below the 30 deg/s velocity integrator gate.
+        float step = dt * (pi / 7.5f);
         float next = yaw_ref + clamp (wrap (leg_yaw - yaw_ref), -step, step);
         const float lead = 7 * pi / 180;
         yaw_ref = wrap (in.yaw + clamp (wrap (next - in.yaw), -lead, lead));

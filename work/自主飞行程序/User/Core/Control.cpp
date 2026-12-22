@@ -106,11 +106,14 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
     // when D = 2*sqrt(K/b)-1. The nominal speed gain is 2.41 /s.
     const float k = 3 * config.kp;
     const float damping = fmaxf (0, 2 * sqrtf (k / 2.41f) - 1);
+    // Give re-centring the same response during the turn and on departure.
+    // Reduce nonlinear attenuation without increasing small-error gain.
+    const float correction = .375f * k;
     if (length > .001f && velocity) {
         Vec3 along ((target.x - leg_start->x) / length, (target.y - leg_start->y) / length, 0);
         Vec3 side (-along.y, along.x, 0);
         float cross = approach_speed (k * e.dot (side) - damping * velocity->dot (side),
-                                      .75f * k, config.acc);
+                                      correction, config.acc);
         // At the largest cross-track errors leave room for forward progress
         // (lateral:forward = 2:1). Do not force motion past the centre.
         const float lateral = .89442719f * config.speed;
@@ -137,9 +140,9 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
             if (previous * e.dot (along) < 0) world_cmd = world_cmd - along * previous;
         }
     } else if (velocity) {
-        // Pad hold and a zero-length return have no preferred horizontal axis.
+        // Turn, pad hold and a zero-length return have no preferred axis.
         Vec3 request = goal * k - Vec3 (velocity->x, velocity->y, 0) * damping;
-        goal = limit (request, fminf (config.speed, approach_speed (request.norm (), k, config.acc)));
+        goal = limit (request, fminf (config.speed, approach_speed (request.norm (), correction, config.acc)));
     } else {
         // Touchdown keeps the original position-only law.
         float brake = sqrtf (2 * config.acc * goal.norm ());

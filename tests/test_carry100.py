@@ -66,6 +66,14 @@ class CarryTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.send()
 
+    def test_partial_radio_window_reports_actual_rate(self):
+        for i in range(115):
+            if i%3==0:
+                self.n+=1
+            self.send()
+        self.assertEqual(len(self.route.points),1)
+        self.assertAlmostEqual(self.route.points[0]['window_hz'],75,delta=1)
+
     def test_resubscribe_breaks_dwell(self):
         for _ in range(140):
             self.send()

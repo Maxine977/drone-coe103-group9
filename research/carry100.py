@@ -73,7 +73,7 @@ class Route:
                 self.window.clear()
                 step = max(1,round(elapsed/10))
             self.lost += step-1
-            if step > 5:
+            if step > 15:
                 self.window.clear()
         else:
             self.first = s.time_ms
@@ -99,7 +99,9 @@ class Route:
         duration = 1500 if not i else 5000
         while w and s.time_ms-w[0].time_ms > duration:
             w.popleft()
-        if s.time_ms-w[0].time_ms < duration-10 or len(w) < duration*.095:
+        # Gate the audible cue on sufficient evidence of a hold. Report
+        # radio completeness separately, without synthesizing any samples.
+        if s.time_ms-w[0].time_ms < duration-50 or len(w) < duration*.055:
             return
         # Reject movement, including a slow pass through the target.
         if any(max(a[j] for a in w)-min(a[j] for a in w) > width
@@ -109,6 +111,7 @@ class Route:
         origin = self.points[0]['xy_mm'] if i else xy
         point = dict(index=i, target_m=ROUTE[i], start_ms=w[0].time_ms, end_ms=s.time_ms,
                      xy_mm=xy, laser_mm=median(a.range_mm for a in w), samples=len(w),
+                     window_hz=1000*(len(w)-1)/(s.time_ms-w[0].time_ms),
                      estimate_minus_marker_mm=[a-b-1000*u for a,b,u in zip(xy,origin,ROUTE[i])])
         self.points.append(point)
         self.moving = False

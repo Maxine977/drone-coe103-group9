@@ -278,7 +278,10 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     if (turning) {
         if (state_sec > 12) return fault (Timeout);
         float vx = in.velocity.x, vy = in.velocity.y;
-        bool settled = offset <= .12f && vx * vx + vy * vy < .08f * .08f;
+        // Dwell has already confirmed arrival. Use its horizontal tolerances
+        // here too, so a stable offset cannot lock out the heading change.
+        bool settled = offset <= plan.arrival_radius &&
+                       vx * vx + vy * vy < plan.arrival_speed * plan.arrival_speed;
         bool aligned = false;
         if (settled) {
             // Stop advancing if the reference already leads the aircraft.

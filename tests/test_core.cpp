@@ -187,10 +187,11 @@ static void legHeadings() {
     CHECK(m.yaw_ref>0&&m.yaw_ref<=.123f&&m.control.world_cmd.norm()<.001f);
     for(int direction=-1;direction<=1;direction+=2) {
         Mission turn; MissionPlan route=p;
+        route.arrival_radius=.15f;
         route.waypoint[0].y=direction*2.f;
         MissionInput sample=in;
         CHECK(turn.configure(route)&&turn.start(sample));
-        sample.position.x+=.22f;
+        sample.position.x+=.18f; // within default radius, outside this mission's radius
         for(int n=0;n<80;++n)turn.update(sample,.008f);
         CHECK(turn.yaw_ref==0 && turn.control.world_cmd.x<-.1f);
         sample.position=in.position;
@@ -204,6 +205,21 @@ static void legHeadings() {
         turn.update(sample,.008f);
         CHECK(near(turn.yaw_ref,reference));
     }
+    // COM8 1.0.38 at 31.758 s: maintain the measured offset and velocity
+    // throughout the first corner. The yaw servo alone follows the command.
+    Mission corner;
+    MissionInput obs; obs.valid_xy=obs.valid_z=true; obs.position.z=1;
+    CHECK(corner.start(obs)); corner.update(obs,.008f);
+    obs.position=Vec3(5.093f,-.121f,.995f);
+    obs.velocity=Vec3(-.012f,.016f,.004f);
+    for(int n=0;n<500 && !corner.completed;++n)corner.update(obs,.008f);
+    CHECK(corner.completed==1);
+    for(int n=0;n<850;++n){
+        obs.yaw+=.04f*wrap(corner.yaw_ref-obs.yaw);
+        corner.update(obs,.008f);
+        if(obs.yaw<pi/2-.075f)CHECK(corner.control.world_cmd.y<.20f);
+    }
+    CHECK(corner.state==Track && near(corner.yaw_ref,pi/2) && corner.control.body_cmd.x>.29f);
     Mission stuck=m;
     for(int i=0;i<1500;++i)stuck.update(in,.008f);
     CHECK(stuck.state==Fault && stuck.reason==Timeout);
@@ -233,14 +249,14 @@ static void legHeadings() {
     }
     CHECK(m.yaw_ref< -3 && m.control.body_cmd.x>0);
 
-    // Leave the first waypoint 22 cm off centre, still within its dwell
-    // radius. Do not start yaw until that error and velocity are recovered.
+    // Dwell inside the arrival radius, then drift outside it before turning.
     m=Mission();
     in=MissionInput();in.valid_xy=in.valid_z=true;in.position.z=1;
     CHECK(m.start(in));m.update(in,.008f);
     in.position=Vec3(5.22f,0,1);
     for(int i=0;i<500&&m.completed==0;++i)m.update(in,.008f);
     CHECK(m.completed==1);
+    in.position.x=5.28f;
     // Replay the observed negative heading drift while XY is outside the
     // turn window. The held command remains at the arrival heading.
     for(int i=0;i<40;++i){
@@ -254,7 +270,7 @@ static void legHeadings() {
     in.velocity=Vec3();
     for(int i=0;i<100;++i){in.yaw=m.yaw_ref;m.update(in,.008f);}
     CHECK(m.yaw_ref>.25f);
-    in.yaw=m.yaw_ref;in.position.y=.20f;
+    in.yaw=m.yaw_ref;in.position.y=.28f;
     m.update(in,.008f);
     CHECK(near(m.yaw_ref,in.yaw)&&m.control.world_cmd.y<0);
     float hold=m.yaw_ref;
@@ -270,7 +286,7 @@ static void legHeadings() {
         m.update(in,.008f);
     }
     CHECK(near(m.yaw_ref,pi/2,.0001f));
-    in.yaw=pi/2; in.position=Vec3(5,0,1);in.velocity.x=.10f;
+    in.yaw=pi/2; in.position=Vec3(5,0,1);in.velocity.x=.13f;
     for(int i=0;i<30;++i)m.update(in,.008f);
     CHECK(m.stable_sec==0&&m.control.world_cmd.y<=0);
     in.velocity=Vec3();

@@ -182,7 +182,7 @@ def record(link, folder, sound=cue, seconds=240):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('port',nargs='?',default='COM7')
+    p.add_argument('port',nargs='?',default='COM8')
     p.add_argument('--profile',choices=['nrf-v2','uart-raw32'],default='nrf-v2')
     args = p.parse_args()
     folder = Path('build')/datetime.now().strftime('carry100-%Y%m%d-%H%M%S')

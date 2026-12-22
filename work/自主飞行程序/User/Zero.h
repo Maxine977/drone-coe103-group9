@@ -25,10 +25,9 @@ static uint8_t zero_reject (ZeroWindow *w, uint8_t reason, int16_t detail) {
     return ZeroMotion;
 }
 
-/* Gyro rest is relative to the saved chip-axis zero. Keep raw sums so
- * repeating calibration replaces the previous offsets exactly once. */
-static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int16_t prior_z,
-                          const uint16_t *gyro_zero) {
+/* Chip axes before any stored correction. Check the entire window, not
+ * just the mean, so opposite movements cannot cancel one another. */
+static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int16_t prior_z) {
     if (w->count && now - w->last != 2) return zero_reject(w, ZeroGap, 0);
     w->last = now;
 
@@ -37,8 +36,7 @@ static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int
         /* Some boards already have a factory Z offset near -190. Only extend
          * the Z check when the stored correction independently agrees.
          * Keep sums in raw coordinates so a second calibration is idempotent. */
-        int reference = i >= 3 && gyro_zero ? (int16_t)gyro_zero[i - 3] : 0;
-        if (abs(v - reference) > (i < 3 ? 160 : 80) &&
+        if (abs(v) > (i < 3 ? 160 : 80) &&
             !(i == 2 && abs(v) <= 256 && abs((int)prior_z) <= 256 && abs(v - prior_z) <= 48))
             return zero_reject(w, (uint8_t)(ZeroRange + i), raw[i]);
         if (!w->count || v < w->lo[i]) w->lo[i] = (int16_t)v;

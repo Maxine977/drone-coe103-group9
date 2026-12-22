@@ -108,25 +108,28 @@ for ms in range(1, 4801):
     assert out[0] == 2 and board.lib.Board_Mode() == 2, (ms, out)
     assert out[37] == auto and out[10] >= -.1, (ms, out)
     if not out[31]:
-        assert not fixed and out[29] <= (88 if auto else 80) and not any(out[20:22]), (ms, out)
+        assert not fixed and out[29] <= (100 if auto else 80) and not any(out[20:22]), (ms, out)
         lost = True
     elif lost and not fixed:
         assert board.input[6] >= .08, (ms, out)
         if auto:
             target = .15 if disturbance == 2 else .4
             assert target-.05 < out[22] <= target+.00001 and -plant.position[2] >= .08, (ms, out)
-            assert ms < 2000, (ms, out)
+            # A vertical impulse ends boost for this launch. At 15 cm/s
+            # the ordinary PI must build hover thrust on its own.
+            if disturbance != 2:
+                assert ms < 2000, (ms, out)
         fixed = True
     if auto:
         assert np.linalg.norm(out[20:23]) <= .40001, (ms,out)
         if out[1] == 1:
-            assert out[29] <= 88, (ms, out)
+            assert out[29] <= 100, (ms, out)
             peak = max(peak, out[29])
         if fixed and out[10] >= .15:
             assert out[29] <= 90, (ms,out)
 assert lost and fixed, out
 if auto:
-    assert 0 < peak <= 88, peak
+    assert (0 if disturbance == 2 else 90) < peak <= 100, peak
 if disturbance == 2:
     assert .4 < -plant.position[2] < .65, out
 else:

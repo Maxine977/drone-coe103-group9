@@ -31,8 +31,8 @@ enum StopCause {
 
 enum {
     LaunchMax = 80,
-    AutoLaunchMax = 88,
-    AutoLaunchStep = 2, /* percentage points per 8 ms climb update */
+    AutoLaunchMax = 100,
+    LaunchStep = 4, /* percentage points per 8 ms climb update */
     FlightMax = 90,
     BlindDutyBudget = LaunchMax * LaunchMax * 1300,
     RawBaroMs = 64,

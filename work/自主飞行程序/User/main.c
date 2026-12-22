@@ -727,6 +727,11 @@ static void targets (uint32_t now) {
 #else
 #define IRQ_STAGE
 #endif
+static uint8_t takeoff_power (void) {
+    return flight.spool_up && FC_State.mission_active && FC_State.mission_state == FC_TAKEOFF &&
+           (flight.phase == PhaseTakeoff || flight.phase == PhaseInertial);
+}
+
 static IRQ_STAGE void rate_control (void) {
 #if G9_BENCH_CAPTURE
     motors_off ();
@@ -736,7 +741,8 @@ static IRQ_STAGE void rate_control (void) {
         motors_off ();
         return;
     }
-    if (Throttle > FlightMax) Throttle = FlightMax;
+    const int16_t top = takeoff_power () ? AutoLaunchMax : FlightMax;
+    if (Throttle > top) Throttle = top;
     if (Throttle < 0) Throttle = 0;
     if (loops.launch && ((flight.phase != PhaseTakeoff && flight.phase != PhaseInertial) ||
                          LH || RH || RV))
@@ -775,8 +781,7 @@ static IRQ_STAGE void rest_gyro (float v[6], uint32_t now) {
             sum[0] = sum[1] = 0;
         }
 
-        uint8_t step = zero_push (&win, raw, now, FC_Parameter (19) ? 0 : AZOffset,
-                                  FC_Parameter (20) ? NULL : Store_Data + 4);
+        uint8_t step = zero_push (&win, raw, now, FC_Parameter (19) ? 0 : AZOffset);
         sum[0] += v[3];
         sum[1] += v[4];
 
@@ -1545,7 +1550,7 @@ void TIM1_UP_IRQHandler (void) {
         if (ZeroMode == ZeroSample) {
             int16_t raw[6] = {Sensors.ax, Sensors.ay, Sensors.az,
                               Sensors.gx, Sensors.gy, Sensors.gz};
-            uint8_t step = fresh_imu ? zero_push (&ZeroWin, raw, now, AZOffset, Store_Data + 4)
+            uint8_t step = fresh_imu ? zero_push (&ZeroWin, raw, now, AZOffset)
                                      : zero_reject (&ZeroWin, ZeroMissing, 0);
             if (step == ZeroMotion)
                 zero_end (step);
@@ -1673,18 +1678,16 @@ void TIM1_UP_IRQHandler (void) {
             /* Downward bias while resting on the pad must not add thrust. */
             float climb = flight.launch_allowed && DownVel < 0 ? 0 : DownVel;
             PID_t *vertical = &loops.axis[SpeedClimb];
-            /* A velocity spike can pause feed-forward on the pad. End it
-             * permanently at the first accepted range on a blind launch. */
-            const uint8_t taking_off = FC_State.mission_active && FC_State.mission_state == FC_TAKEOFF;
-            const uint8_t rising = vertical->Target > 0 && climb >= vertical->Target / 3;
-            if (!taking_off || (flight.phase != PhaseTakeoff && flight.phase != PhaseInertial) ||
-                (!flight.launch_allowed && (flight.auto_launch || rising || FC_State.height >= .15f)))
+            /* 1.0.18: stop boosting at the first sign of lift. */
+            if (!takeoff_power () ||
+                (vertical->Target > 0 && climb >= vertical->Target / 3) ||
+                (!flight.launch_allowed && FC_State.height >= .15f))
                 flight.spool_up = 0;
-            const uint8_t boost = flight.spool_up && vertical->Target > 0 && !rising;
-            const int16_t step = taking_off ? AutoLaunchStep : 4;
-            const int16_t top = taking_off ? AutoLaunchMax :
+            const uint8_t boost = flight.spool_up && vertical->Target > 0;
+            const int16_t step = LaunchStep;
+            const int16_t top = boost ? AutoLaunchMax :
                                 flight.launch_allowed && !flight.auto_launch ? LaunchMax : FlightMax;
-            int16_t ceiling = (flight.launch_allowed || taking_off) && Throttle < top - step
+            int16_t ceiling = (flight.launch_allowed || boost) && Throttle < top - step
                                   ? Throttle + step : top;
             /* On the pad, bring the equilibrium term up gradually. A
              * velocity PI alone can need over a second to build hover effort. */
@@ -1693,13 +1696,13 @@ void TIM1_UP_IRQHandler (void) {
                 if (vertical->Integral < balance)
                     vertical->Integral = fminf (balance, vertical->Integral + step);
             }
-            Throttle = PID_Climb (&loops, climb, ceiling);
-            /* Leave D unprimed for the first range-corrected velocity.
-             * A datum change must not generate a downward throttle kick. */
+            /* During blind spool-up suppress D before each update, so the
+             * first accepted range uses the last predicted climb as reference. */
             if (flight.auto_launch && flight.launch_allowed) {
                 vertical->Primed = 0;
                 vertical->Derivative = 0;
             }
+            Throttle = PID_Climb (&loops, climb, ceiling);
         }
     }
     if (phase == 7) {

@@ -129,48 +129,41 @@ static void test_zero_reference(void) {
     int16_t raw[6]={-61,-73,1841,0,14,7};
     uint16_t words[11]={0};
     memset(&w,0,sizeof(w));
-    CHECK(zero_push(&w,raw,2,0,NULL)==ZeroMotion && w.reason==3 && w.detail==1841);
-    CHECK(zero_push(&w,raw,4,-158,NULL)==ZeroMotion);
-    CHECK(zero_push(&w,raw,6,-257,NULL)==ZeroMotion);
+    CHECK(zero_push(&w,raw,2,0)==ZeroMotion && w.reason==3 && w.detail==1841);
+    CHECK(zero_push(&w,raw,4,-158)==ZeroMotion);
+    CHECK(zero_push(&w,raw,6,-257)==ZeroMotion);
     raw[2]=1791;
-    CHECK(zero_push(&w,raw,8,-256,NULL)==ZeroMotion);
+    CHECK(zero_push(&w,raw,8,-256)==ZeroMotion);
     raw[2]=1841;
     for(unsigned pass=0;pass<2;++pass) {
         memset(&w,0,sizeof(w));
         int16_t prior=pass ? (int16_t)words[3] : -186;
         for(unsigned i=0;i<ZeroCount;++i)
-            CHECK(zero_push(&w,raw,2*i,prior,words+4)==(i+1==ZeroCount ? ZeroWrite : ZeroSample));
+            CHECK(zero_push(&w,raw,2*i,prior)==(i+1==ZeroCount ? ZeroWrite : ZeroSample));
         CHECK(!w.reason);
         zero_store(&w,words);
         CHECK((int16_t)words[3]==-207 && (int16_t)words[6]==7);
     }
     memset(&w,0,sizeof(w));
     raw[0]=161;
-    CHECK(zero_push(&w,raw,2,-207,NULL)==ZeroMotion && w.reason==1);
+    CHECK(zero_push(&w,raw,2,-207)==ZeroMotion && w.reason==1);
     raw[0]=0;raw[5]=81;
-    CHECK(zero_push(&w,raw,4,-207,NULL)==ZeroMotion && w.reason==6);
+    CHECK(zero_push(&w,raw,4,-207)==ZeroMotion && w.reason==6);
 
-    /* COM7: the stationary part has ~+166 raw GX, not zero. The chip
-     * axes must not be swapped/sign-flipped as in the body-rate mapping. */
-    int16_t sample[6]={19,36,1895,166,-5,-1};
-    words[4]=180;words[5]=(uint16_t)-16;words[6]=(uint16_t)-4;
-    for(unsigned pass=0;pass<2;++pass) {
+    // 1.0.18 checks raw gyro counts, independent of stored calibration.
+    for(unsigned axis=3;axis<6;++axis){
+        int16_t sample[6]={19,36,1895,0,0,0};
         memset(&w,0,sizeof(w));
-        for(unsigned j=0;j<ZeroCount;++j) {
-            sample[3]=j%2 ? 170 : 162;
-            CHECK(zero_push(&w,sample,j*2,-154,words+4)==(j+1==ZeroCount?ZeroWrite:ZeroSample));
-        }
-        zero_store(&w,words);
-        CHECK(words[4]==166&&(int16_t)words[5]==-5&&(int16_t)words[6]==-1);
+        sample[axis]=80;
+        CHECK(zero_push(&w,sample,0,-154)==ZeroSample);
+        sample[axis]=48;
+        CHECK(zero_push(&w,sample,2,-154)==ZeroSample);
+        sample[axis]=47;
+        CHECK(zero_push(&w,sample,4,-154)==ZeroMotion && w.reason==ZeroSpread+axis && w.detail==33);
+        memset(&w,0,sizeof(w));
+        sample[axis]=-81;
+        CHECK(zero_push(&w,sample,0,-154)==ZeroMotion && w.reason==ZeroRange+axis);
     }
-    memset(&w,0,sizeof(w));
-    CHECK(zero_push(&w,sample,0,-154,NULL)==ZeroMotion&&w.reason==4);
-    sample[3]=247;
-    CHECK(zero_push(&w,sample,2,-154,words+4)==ZeroMotion&&w.reason==4&&w.detail==247);
-    sample[3]=166;
-    CHECK(zero_push(&w,sample,4,-154,words+4)==ZeroSample);
-    sample[3]=199;
-    CHECK(zero_push(&w,sample,6,-154,words+4)==ZeroMotion&&w.reason==10&&w.detail==33);
 }
 
 static void test_floor_bias(void) {
@@ -581,6 +574,12 @@ int main(int argc,char **argv){
     Store_Data[4]=180;Store_Data[5]=(uint16_t)-16;Store_Data[6]=(uint16_t)-4;
     LoadParam();
     Sensors.gx=166; Sensors.gy=-10; Sensors.gz=-2;
+    unsigned before_reject=saves;
+    CHECK(zero_begin(3,0)==9);
+    advance(8,0);
+    CHECK(ZeroMode==ZeroMotion && ZeroWin.reason==4 && ZeroWin.detail==166);
+    CHECK(saves==before_reject && GXOffset==180);
+    Sensors.gx=8;
     RollTrim=1.5f; PitchTrim=-2;
     unsigned old_saves=saves;
     uint8_t cal=8, status[]={2,0};
@@ -594,7 +593,7 @@ int main(int argc,char **argv){
     request(12,3,status,2);
     CHECK(txReply[10]==0 && saves==old_saves+1 && ZeroMode==ZeroSaved);
     CHECK(AXOffset==-32 && AYOffset==43 && AZOffset==16);
-    CHECK(GXOffset==166 && GYOffset==-10 && GZOffset==-2);
+    CHECK(GXOffset==8 && GYOffset==-10 && GZOffset==-2);
     CHECK(RollTrim==0 && PitchTrim==0 && ax==0 && ay==0 && az==1);
     CHECK(gx==0 && gy==0 && gz==0);
     CHECK(fabsf(Roll)<.01f && fabsf(Yaw)<.01f);
@@ -730,11 +729,11 @@ int main(int argc,char **argv){
             for(unsigned tick=0;tick<60;++tick) {
                 int before=Throttle;
                 advance(8,1);
-                CHECK(Throttle<=before+2 && Throttle<=88);
+                CHECK(Throttle<=before+4 && Throttle<=100);
             }
-            CHECK(FC_State.mission_active && flight.phase==PhaseInertial && Throttle>=80);
+            CHECK(FC_State.mission_active && flight.phase==PhaseInertial && Throttle==100);
             CHECK(Flight_ProtocolTelemetry(60,bytes,&length,&sample)&&bytes[16]==Throttle);
-            CHECK(motor[0]+motor[1]+motor[2]+motor[3]<=4*88+4);
+            CHECK(motor[0]+motor[1]+motor[2]+motor[3]>4*90);
             CHECK(FC_State.height>-.1f&&FC_State.command_forward==0&&FC_State.command_right==0);
             if(cancel==1)remote(0,4,0);
             if(cancel==2)remote(50,0,0);
@@ -753,15 +752,19 @@ int main(int argc,char **argv){
         advance(40,1);
         CHECK(FC_State.mission_active&&flight.launch_allowed&&fabsf(FC_State.height)<.04f);
         CHECK(FC_State.range_age_ms>120&&FC_State.origin_height==0);
-        advance(240,1);CHECK(Throttle>=60&&Throttle<=70&&flight.phase==PhaseTakeoff);
+        advance(240,1);CHECK(Throttle==100&&flight.phase==PhaseTakeoff);
         stubHeight=.086f;
         for(unsigned tick=0;tick<13;++tick) {
             int before=Throttle;
             advance(8,1);
-            CHECK(Throttle<=before+2 && Throttle<=88);
+            CHECK(Throttle<=before+4 && Throttle<=100);
         }
         CHECK(!flight.launch_allowed&&FC_State.vertical_valid&&FC_State.mission_active);
-        CHECK(!flight.spool_up);
+        // Verify the fast loop also respects the end of the one-shot boost.
+        flight.spool_up=0;
+        Throttle=100;
+        rate_control();
+        CHECK(Throttle==FlightMax);
         remote(0,2,0);advance(4,0);expect_stopped();
         /* COM7 100705Z. The 3.232 V loaded sample used to force LAND
            before reaching cruise. Exercise both sides of the laser fix. */

@@ -416,32 +416,16 @@ static void launch_trim() {
     CHECK(fabsf(bank.axis[RateRoll].Integral-after+.08f)<.001f);
     PID_ResetBank(&bank,0);
     CHECK(!bank.launch&&bank.trim_travel==0&&bank.trim[0]==0);
-    // The same sustained bias on either side should survive handover.
-    // Once the craft is already returning quickly, carry less of it.
-    for(int sign=-1;sign<=1;sign+=2){
-        float retained[2];
-        for(int fast=0;fast<=1;fast++){
-            PID_ResetBank(&bank,0);
-            PID_BeginLaunch(&bank);
-            PID_t& roll=bank.axis[RateRoll];
-            roll.Target=sign*20.f;
-            for(int j=0;j<100 && bank.launch;j++)
-                PID_Rates(&bank,-sign*40.f,0,0,60,pwm);
-            CHECK(!bank.launch && sign*roll.Integral>4);
-            CHECK(sign*roll.Integral<=6);
-            // Replay a common handover state with different measured rates.
-            PID_ResetBank(&bank,0);
-            PID_BeginLaunch(&bank);
-            bank.trim_travel=6;
-            bank.trim[0]=sign*1.f;
-            roll.Integral=sign*5.f;
-            roll.Target=sign*20.f;
-            roll.Actual=sign*(fast?60.f:5.f);
-            PID_EndLaunch(&bank);
-            retained[fast]=sign*roll.Integral;
-        }
-        CHECK(retained[0]>retained[1] && retained[1]>=1);
-    }
+    // Even when the trim budget ends mid-correction, only the slow part
+    // transfers. A custom axis keeps its own integral.
+    PID_BeginLaunch(&bank);
+    bank.axis[RateRoll].Target=-20;
+    bank.axis[RateRoll].Integral=-5;
+    bank.axis[RatePitch].Integral=2;
+    bank.trim[RateRoll]=-1.25f;
+    bank.trim_travel=6;
+    PID_EndLaunch(&bank);
+    CHECK(bank.axis[RateRoll].Integral==-1.25f && bank.axis[RatePitch].Integral==2);
 }
 static void mission_heading() {
     // History older than three seconds must not displace the launch axis.

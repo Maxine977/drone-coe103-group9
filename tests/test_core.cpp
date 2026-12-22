@@ -222,6 +222,8 @@ static void legHeadings() {
     CHECK(corner.state==Track && near(corner.yaw_ref,pi/2) && corner.control.body_cmd.x>.29f);
     Mission stuck=m;
     for(int i=0;i<1500;++i)stuck.update(in,.008f);
+    CHECK(stuck.state==Track);
+    for(int i=0;i<760;++i)stuck.update(in,.008f);
     CHECK(stuck.state==Fault && stuck.reason==Timeout);
     float paused=m.yaw_ref;
     in.valid_xy=false; m.update(in,.008f);
@@ -343,18 +345,18 @@ static void waypointRecovery() {
         p.y=0;v.y=0;
         for(int n=0;n<150;++n)
             CHECK(c.update(p,corner,pi/4,.008f,&v,0,false,FastRecovery));
-        CHECK(near(d*c.world_cmd.x,-(.184f*1.2f+.026f),.001f)&&near(c.world_cmd.y,0));
+        CHECK(near(d*c.world_cmd.x,-(.184f*1.28f+.8f*.026f),.001f)&&near(c.world_cmd.y,0));
         // At the centre, brake tangential momentum on both turn directions.
         v=Vec3(0,d*.13f,0);
         for(int n=0;n<200;++n)CHECK(c.update(corner,corner,d*pi/2,.008f,&v,0,false,FastRecovery));
-        CHECK(near(c.world_cmd.x,0)&&near(c.body_cmd.x,-.13f,.001f));
+        CHECK(near(c.world_cmd.x,0)&&near(c.body_cmd.x,-.8f*.13f,.001f));
     }
     // Equal tangential damping in both directions at a corner.
     for(int d=-1;d<=1;d+=2) {
         PositionControl c;
         Vec3 origin, target(5,0,1), v(0,d*.2f,0);
         for(int n=0;n<100;n++)CHECK(c.update(Vec3(4.9f,0,1),target,0,.008f,&v,&origin));
-        CHECK(d*c.world_cmd.y<-.17f && c.world_cmd.x>.10f && c.world_cmd.x<.14f);
+        CHECK(d*c.world_cmd.y<-.14f && c.world_cmd.x>.10f && c.world_cmd.x<.14f);
     }
     // COM7 12:31:58Z. Enter the second leg from a completed dwell,
     // then cross the old 30 cm boundary with a live fix.

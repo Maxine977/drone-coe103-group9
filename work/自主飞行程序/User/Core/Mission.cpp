@@ -276,7 +276,7 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     // Keep the field frame fixed. Steer about the departure point before
     // allowing progress, with the angle loop at most 7 degrees ahead.
     if (turning) {
-        if (state_sec > 12) return fault (Timeout);
+        if (state_sec > 18) return fault (Timeout);
         float vx = in.velocity.x, vy = in.velocity.y;
         // Dwell has already confirmed arrival. Use its horizontal tolerances
         // here too, so a stable offset cannot lock out the heading change.
@@ -320,7 +320,7 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     case Track:
     case Return: {
         float len = planar_distance (target, leg_src);
-        if (state_sec > len / plan.limits.speed * 2 + 20) return fault (Timeout);
+        if (state_sec > len / plan.limits.speed * 2 + 30) return fault (Timeout);
         if (stable_sec < .5f) return;
         if (state == Track) return enter (Dwell);
         target = Vec3 (origin.x, origin.y, 0);
@@ -329,7 +329,7 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     }
 
     case Dwell:
-        if (state_sec > plan.dwell_sec + 20) return fault (Timeout);
+        if (state_sec > plan.dwell_sec + 30) return fault (Timeout);
         if (stable_sec < plan.dwell_sec) return;
         ++completed;
         ++index;

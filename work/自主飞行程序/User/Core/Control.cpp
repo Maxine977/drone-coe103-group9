@@ -92,8 +92,8 @@ static float approach_speed (float request, float k, float acc) {
 
 // Keep the same velocity damping when a waypoint changes from dwell to turn.
 static Vec3 capture_velocity (const Vec3& error, const Vec3& velocity, const PositionConfig& cfg) {
-    return limit (Vec3 (1.5f * cfg.kp * error.x - velocity.x,
-                        1.5f * cfg.kp * error.y - velocity.y, 0), cfg.speed);
+    return limit (Vec3 (1.6f * cfg.kp * error.x - 0.8f * velocity.x,
+                        1.6f * cfg.kp * error.y - 0.8f * velocity.y, 0), cfg.speed);
 }
 
 bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, float dt,

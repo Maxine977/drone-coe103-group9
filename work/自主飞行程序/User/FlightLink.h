@@ -33,6 +33,7 @@ uint8_t FL_ProcessOn (const uint8_t request[32], uint8_t response[32], uint32_t 
 /* TIM1 owns subscription and samples. Foreground claims one snapshot under
  * its IRQ guard and computes CRC after leaving the guard. */
 uint8_t FL_ScopeGroup (void);
+uint8_t FL_CarryActive (void);
 void FL_ScopeSample (uint32_t now, const float values[3]);
 uint8_t FL_StreamTick (uint32_t now);
 uint8_t FL_StreamTake (uint8_t radio_busy);

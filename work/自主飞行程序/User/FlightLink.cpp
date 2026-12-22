@@ -49,7 +49,7 @@ static bool telemetry (void *, uint8_t group, Frame& reply) {
 }
 
 // Keep the in-progress sample window separate from the last complete batch.
-enum { ScopeMode = 8, LeaseMs = 2000, ScopeCount = 3, SampleSize = 6 };
+enum { ScopeMode = 8, CarryMode = 13, LeaseMs = 2000, ScopeCount = 3, SampleSize = 6 };
 
 static struct {
     uint32_t renewed, next, first, stamp;
@@ -71,7 +71,7 @@ static void clear_stream () {
     memset (&stream, 0, sizeof (stream));
 }
 
-static void subscribe (const Frame& q, Frame& r, uint32_t now, uint8_t source) {
+static void subscribe (const Frame& q, Frame& r, uint32_t now, uint8_t source, uint8_t stopped) {
     r.kind = Result;
     r.type = Subscribe;
     r.sequence = q.sequence;
@@ -82,9 +82,9 @@ static void subscribe (const Frame& q, Frame& r, uint32_t now, uint8_t source) {
 
     if (q.length != 2 || (source != 1 && source != 3)) return;
     uint8_t mode = q.payload[0], period = q.payload[1];
-    if (mode > 12 ||
+    if (mode > CarryMode ||
         (period && period != 4 && period != 5 && period != 8 && period != 10 && period != 20) ||
-        (mode >= ScopeMode && period != 4))
+        (mode == CarryMode ? (!stopped || period != 10) : (mode >= ScopeMode && period != 4)))
         return;
     if (stream.period && (stream.session != q.session || stream.source != source)) {
         r.payload[0] = Busy;
@@ -106,8 +106,12 @@ static void subscribe (const Frame& q, Frame& r, uint32_t now, uint8_t source) {
     r.length = 3;
 }
 
+uint8_t FL_CarryActive (void) {
+    return stream.mode == CarryMode;
+}
+
 uint8_t FL_ScopeGroup (void) {
-    return stream.period && stream.mode >= ScopeMode ? uint8_t (ScopeRoll + stream.mode - ScopeMode)
+    return stream.period && stream.mode >= ScopeMode && !FL_CarryActive () ? uint8_t (ScopeRoll + stream.mode - ScopeMode)
                                                      : 0;
 }
 
@@ -129,6 +133,7 @@ void FL_FlightChanged () {
 }
 
 static uint8_t next_group () {
+    if (FL_CarryActive ()) return CarryGroup;
     // Coalesce transitions without adding any radio slots or splitting scope batches.
     if (stream.changed) {
         stream.changed = 0;
@@ -206,7 +211,7 @@ uint8_t FL_ProcessOn (const uint8_t bytes[32], uint8_t resp[32], uint32_t now, u
     Frame q, r;
     if (!decode (bytes, q)) return 0;
     if (q.type == Subscribe && q.kind == Request && q.session) {
-        subscribe (q, r, now, source);
+        subscribe (q, r, now, source, stopped);
         return encode (r, resp) ? 1 : 0;
     }
 

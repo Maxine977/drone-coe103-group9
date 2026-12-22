@@ -122,6 +122,15 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
         float remaining = e.dot (along) - .3125f * closing * fabsf (closing) / config.acc;
         float forward = approach_speed (k * remaining - damping * closing, k, config.acc);
         goal = side * cross + along * clamp (forward, -room, room);
+        // At the corner, brake tangential motion even when the radial
+        // pull is limited. Blend over 20 cm so the next leg stays smooth.
+        float radius = planar_distance (target, p);
+        if (radius < .5f) {
+            Vec3 capture = Vec3 (e.x, e.y, 0) * (2 * config.kp) -
+                           Vec3 (velocity->x, velocity->y, 0) * .95f;
+            goal = goal + (limit (capture, config.speed) - goal) *
+                              clamp ((.5f - radius) * 5, 0, 1);
+        }
         if (joining) {
             // Keep the pad correction, except for motion away from the first waypoint.
             float previous = world_cmd.dot (along);

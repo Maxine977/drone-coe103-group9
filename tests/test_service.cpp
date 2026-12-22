@@ -47,8 +47,8 @@ static void configuration() {
     oldValue=.05f;memcpy(&oldGain,&oldValue,sizeof(oldGain));
     put32(bytes+Configuration::index(115)*4,oldGain);
     Configuration restored;CHECK(restored.decode(bytes));
-    CHECK(restored.get(96,gain)&&gain==.055f);
-    CHECK(restored.get(97,gain)&&gain==.04f&&restored.get(98,gain)&&gain==.0012f);
+    CHECK(restored.get(96,gain)&&gain==.065f);
+    CHECK(restored.get(97,gain)&&gain==.08f&&restored.get(98,gain)&&gain==.0006f);
     CHECK(restored.get(99,gain)&&gain==.13f);
     CHECK(restored.get(114,gain)&&gain==.02f);CHECK(restored.get(115,gain)&&gain==.003f);
     CHECK(restored.value[Configuration::index(67)]==.005f);
@@ -60,6 +60,12 @@ static void configuration() {
     CHECK(c.set(100,.08f));
     c.encode(bytes);
     CHECK(restored.decode(bytes)&&restored.get(99,gain)&&gain==.055f);
+    CHECK(c.set(96,.055f)&&c.set(97,.04f)&&c.set(98,.0012f));
+    c.encode(bytes);
+    CHECK(restored.decode(bytes)&&restored.get(97,gain)&&gain==.08f);
+    CHECK(c.set(98,.0003f));
+    c.encode(bytes);
+    CHECK(restored.decode(bytes)&&restored.get(97,gain)&&gain==.04f);
     put32(bytes,0x7fc00000);CHECK(!restored.decode(bytes));CHECK(restored.value[0]==.8f);
     CHECK(c.set(35,0));CHECK(!c.valid());
 }

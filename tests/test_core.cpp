@@ -179,6 +179,13 @@ static void missionGuidance() {
     CHECK(m.control.world_cmd.y<-.15f&&m.control.world_cmd.x>0);
 }
 static void waypointRecovery() {
+    // Equal tangential damping in both directions at a corner.
+    for(int d=-1;d<=1;d+=2) {
+        PositionControl c;
+        Vec3 origin, target(5,0,1), v(0,d*.2f,0);
+        for(int n=0;n<100;n++)CHECK(c.update(Vec3(4.9f,0,1),target,0,.008f,&v,&origin));
+        CHECK(d*c.world_cmd.y<-.17f && c.world_cmd.x>.12f);
+    }
     // COM7 12:31:58Z. Enter the second leg from a completed dwell,
     // then cross the old 30 cm boundary with a live fix.
     Mission m;MissionInput in;in.valid_xy=in.valid_z=true;

@@ -33,6 +33,36 @@ class ActualBoardWireTests(unittest.TestCase):
                          text=True,capture_output=True,timeout=15)
         self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 
+    def test_carry_cadence_and_arm_interlock(self):
+        self.run_board("""
+from groundstation.protocol import SUBSCRIBE, STREAM
+from research.carry100 import decode_sample
+values[6]=1
+advance(1600)
+assert exchange(Frame(REQUEST,SUBSCRIBE,1,now,42,bytes([13,8]))).payload==bytes([5])
+assert b.queue_bytes(Frame(REQUEST,SUBSCRIBE,2,now,42,bytes([13,10])).encode())
+values[9:11]=[1,-1]
+frames=[]
+for i in range(1230):
+    advance(1)
+    raw=b.read_bytes()
+    if raw:
+        f=Frame.decode(raw)
+        if f.kind==STREAM:frames.append(decode_sample(f))
+assert len(frames)>=120
+assert all(f.range_mm==1000 and f.age_ms<60 and f.imu for f in frames)
+assert all(b.time_ms-a.time_ms==10 for a,b in zip(frames,frames[1:]))
+assert (frames[100].dx-frames[0].dx)%65536==125
+assert (frames[0].dy-frames[100].dy)%65536==125
+b.lib.Board_Remote(0,0,0,0)
+advance(10)
+assert b.lib.Board_Command(1)==7
+advance(900)
+b.lib.Board_Remote(0,0,0,0)
+advance(10)
+assert b.lib.Board_Command(1)==0
+""")
+
     def test_live_scope_timestamp_cadence_loss_stop_and_expiry(self):
         self.run_board("""
 from groundstation.protocol import SUBSCRIBE,STREAM,COMMAND,RESULT

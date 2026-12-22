@@ -396,6 +396,14 @@ static void adaptive_trim() {
 static void launch_trim() {
     ControlBank bank;
     int16_t pwm[4];
+    float current[3*LoopCount]={.065f,.08f,.0006f,.055f,.04f,.0012f};
+    PID_Configure(&bank,current);
+    PID_BeginLaunch(&bank);
+    CHECK(bank.launch==3);
+    PID_EndLaunch(&bank);
+    for(int i=0;i<500;i++)PID_Rates(&bank,-8,-8,0,60,pwm);
+    CHECK(fabsf(bank.axis[RateRoll].Integral-.64f)<.001f);
+    CHECK(fabsf(bank.axis[RatePitch].Integral-.32f)<.001f);
     float gains[3*LoopCount]={.055f,.04f,.0012f,.04f,.07f,.0016f};
     PID_Configure(&bank,gains);
     PID_BeginLaunch(&bank);

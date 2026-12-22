@@ -19,7 +19,7 @@ def catalog():
             bound=32768 if base==64 else .5
             result.append(dict(id=base+offset,name=name,unit=unit if bias else '比例',minimum=-bound if bias else -100,
                 maximum=bound if bias else 100,default=1 if offset in (3,7,11) else 0,step='any',category='标定'))
-    gains=[.055,.04,.0012,.055,.04,.0012,.3,0,0,3,0,0,3,0,0,6,0,0,.015,.001,0,.015,.001,0,1.5,2,.1]
+    gains=[.065,.08,.0006,.055,.04,.0012,.3,0,0,3,0,0,3,0,0,6,0,0,.015,.001,0,.015,.001,0,1.5,2,.1]
     for index,label in enumerate(('横滚角速度','俯仰角速度','偏航角速度','横滚角度','俯仰角度','偏航角度','前向速度','右向速度','垂直速度')):
         for k in range(3):
             id_=96+index*3+k

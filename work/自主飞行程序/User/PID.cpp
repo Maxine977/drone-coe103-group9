@@ -30,6 +30,7 @@ static void update (PID_t *s, float dt, float diff_hz, float trim_gain = 0,
 
     if (launch) {
         // Keep the normal rate feedback as the motors unload the pad.
+        pid.config.kp = .055f;
         pid.config.ki = .6f;
         pid.config.kd = .0016f;
     } else {
@@ -91,7 +92,8 @@ void PID_ResetBank (ControlBank *bank, float heading) {
 void PID_BeginLaunch (ControlBank *bank) {
     for (unsigned i = RateRoll; i <= RatePitch; ++i) {
         const PID_t& rate = bank->axis[i];
-        if (rate.Kp == .055f && rate.Ki == .04f && rate.Kd == .0012f)
+        if ((rate.Kp == .055f && rate.Ki == .04f && rate.Kd == .0012f) ||
+            (i == RateRoll && rate.Kp == .065f && rate.Ki == .08f && rate.Kd == .0006f))
             bank->launch |= uint8_t (1U << i);
     }
 }

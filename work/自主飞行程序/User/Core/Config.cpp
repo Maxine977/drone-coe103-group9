@@ -53,7 +53,7 @@ bool Configuration::describe (uint16_t p, ParameterInfo& d) {
         d.max_val = offset < 3 ? (p >= 64 ? 32768.0f : .5f) : 100.0f;
         d.initial = (offset == 3 || offset == 7 || offset == 11) ? 1.0f : 0.0f;
     } else {
-        static const float initial[27] = {.055f, .04f, .0012f, .055f, .04f, .0012f, .3f,  0, 0,
+        static const float initial[27] = {.065f, .08f, .0006f, .055f, .04f, .0012f, .3f,  0, 0,
                                           3,    0,    0, 3,    0,    0, 6,    0, 0,
                                           .015f, .001f, 0, .015f, .001f, 0, 1.5f, 2, .1f};
         d.min_val = 0;
@@ -174,7 +174,8 @@ bool Configuration::read_ver (const uint8_t *b, uint16_t schema) {
     // original roll/pitch defaults, retaining explicit custom tuning.
     for (uint16_t p = 96; p <= 99; p += 3) {
         float *axis = cand.value + index (p);
-        if ((axis[0] == .15f && axis[1] == .1f && axis[2] == 0) ||
+        if ((p == 96 && axis[0] == .055f && axis[1] == .04f && axis[2] == .0012f) ||
+            (axis[0] == .15f && axis[1] == .1f && axis[2] == 0) ||
             (axis[0] == .04f && (axis[1] == .6f || axis[1] == .08f) && axis[2] == .0016f)) {
             for (unsigned j = 0; j < 3; ++j) {
                 ParameterInfo d;

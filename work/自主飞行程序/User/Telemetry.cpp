@@ -46,6 +46,10 @@ static void age (uint8_t *b, uint32_t v) {
     put16 (b, v >= 65535U ? 0xffffU : uint16_t (v));
 }
 
+// Keep the shared packer out of the board's large snapshot routine under AC6 LTO.
+#if defined(__ARMCC_VERSION)
+__attribute__ ((noinline))
+#endif
 uint8_t Telemetry_Pack (uint8_t group, const Telemetry_t *s, uint8_t b[18], uint8_t *length,
                         uint32_t *sample) {
     if (!s || !b || !length || !sample) return 0;
@@ -54,6 +58,21 @@ uint8_t Telemetry_Pack (uint8_t group, const Telemetry_t *s, uint8_t b[18], uint
     *sample = s->now;
     const FC_State_t& c = s->core;
     switch (group) {
+    case CarryGroup: {
+        s16 (b, c.x, 1000);
+        s16 (b + 2, c.y, 1000);
+        u16 (b + 4, s->range, 1000);
+        put16 (b + 6, uint16_t (s->dx));
+        put16 (b + 8, uint16_t (s->dy));
+        s16 (b + 10, s->gyro[0], 100);
+        s16 (b + 12, s->gyro[1], 100);
+        s16 (b + 14, c.yaw, 18000 / pi);
+        uint32_t elapsed = s->now - s->sensor_ms[1];
+        b[16] = elapsed < 255 ? uint8_t (elapsed) : 255;
+        b[17] = (s->squal & 0xfcU) | c.horizontal_valid |
+                (s->now - s->imu_ms <= 2 ? 2U : 0U);
+        break;
+    }
     case FlightGroup:
         b[0] = G9_FLIGHT_SCHEMA;
         b[1] = s->phase;

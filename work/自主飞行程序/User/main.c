@@ -291,7 +291,7 @@ static uint8_t prepare_flight (void) {
         flight.cause = CauseProfile;
         return 7;
     }
-    if (flight.phase != PhaseStopped || !neutral () ||
+    if (flight.phase != PhaseStopped || FL_CarryActive () || !neutral () ||
         !(BatteryVoltage > FC_Parameter (14) + .05f) || !Sensors.imu_ready || !AttitudeSeeded)
         return 7;
     FC_StopMission ();
@@ -909,6 +909,8 @@ static uint8_t Flight_ProtocolCommand (uint8_t command, uint16_t sequence) {
     }
 }
 
+/* Cumulative motion counters survive a lost carry packet and wrap modulo 65536. */
+static uint16_t carry_dx, carry_dy;
 static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uint8_t *length,
                                          uint32_t *sample_ms) {
     static Telemetry_t t;
@@ -923,6 +925,16 @@ static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uin
     t.now = FlightMillis;
     t.imu_ms = Sensors.imu_ms;
     t.attitude_ms = AngleMs;
+    if (group == 62) {
+        t.dx = (int16_t)carry_dx;
+        t.dy = (int16_t)carry_dy;
+        t.gyro[0] = gx;
+        t.gyro[1] = gy;
+        t.range = Sensors.range_m;
+        t.sensor_ms[1] = Sensors.range_ms;
+        t.squal = Sensors.quality;
+        return Telemetry_Pack (group, &t, payload, length, sample_ms);
+    }
     if (group == 61) {
         t.velocity_ms = VelocityMs;
         t.horizontal_control_active = flight_run (&flight) == STATE_RUNNING && braking ();
@@ -1529,6 +1541,42 @@ int main (void) {
     while (1) flight_foreground ();
 }
 
+/* Isolate the 125 Hz optical fusion phase from the rest of the interrupt. */
+static IRQ_STAGE void navigation_tick (uint32_t now) {
+    uint8_t gyroFresh =
+        AttitudeSeeded && Sensors.imu_ready && (uint32_t)(now - Sensors.imu_ms) <= 20U;
+    float acc[3];
+    if (imu_mean (&NavWin, acc, 3) && gyroFresh &&
+        !FC_BoardPredict (acc[0], acc[1], acc[2], now, flight_run (&flight) != STATE_RUNNING) &&
+        flight_run (&flight) == STATE_RUNNING && flight.mode != MODE_STAB &&
+        flight.phase != PhaseLimited) {
+        flight.launch_allowed = 0;
+        enter_phase (&flight, now, PhaseLimited, CauseVertical);
+    }
+    /* External acquisition may be newer than the last navigation state.
+     * Process after prediction, before optical input; never retimestamp it. */
+    if (FC_NavigationActive () && LinkPending && LinkRequest[2] == 9) link_tick (now);
+    if (SensorHub_Flow (now)) {
+        float dt = (float)Sensors.flow_interval_ms * .001f, rate[3];
+        DeltaX = Sensors.dx;
+        DeltaY = Sensors.dy;
+        FlowSqual = Sensors.quality;
+        if (Sensors.motion & 0x80U) {
+            carry_dx += DeltaX;
+            carry_dy += DeltaY;
+        }
+        if (gyroFresh &&
+            FC_FlowGyro (Sensors.flow_ms, Sensors.flow_interval_ms, rate, rate + 1, rate + 2))
+            FC_Flow (DeltaX, DeltaY, FlowSqual, Sensors.observation, Sensors.motion,
+                     Sensors.shutter, dt, rate[0], rate[1], rate[2], Sensors.flow_ms);
+        else
+            FC_FlowGap ();
+    } else
+        FC_FlowGap ();
+    if (!FC_NavigationSubmit (now) && flight.phase != PhaseStopped) stop_for (StopNavSubmit);
+    FC_Refresh (now);
+}
+
 void TIM1_UP_IRQHandler (void) {
     static uint8_t phase;
     static uint16_t low_count;
@@ -1729,36 +1777,7 @@ void TIM1_UP_IRQHandler (void) {
             Throttle = PID_Climb (&loops, climb, ceiling);
         }
     }
-    if (phase == 7) {
-        uint8_t gyroFresh =
-            AttitudeSeeded && Sensors.imu_ready && (uint32_t)(now - Sensors.imu_ms) <= 20U;
-        float acc[3];
-        if (imu_mean (&NavWin, acc, 3) && gyroFresh &&
-            !FC_BoardPredict (acc[0], acc[1], acc[2], now, flight_run (&flight) != STATE_RUNNING) &&
-            flight_run (&flight) == STATE_RUNNING && flight.mode != MODE_STAB &&
-            flight.phase != PhaseLimited) {
-            flight.launch_allowed = 0;
-            enter_phase (&flight, now, PhaseLimited, CauseVertical);
-        }
-        /* External acquisition may be newer than the last navigation state.
-         * Process after prediction, before optical input; never retimestamp it. */
-        if (FC_NavigationActive () && LinkPending && LinkRequest[2] == 9) link_tick (now);
-        if (SensorHub_Flow (now)) {
-            float dt = (float)Sensors.flow_interval_ms * .001f, rate[3];
-            DeltaX = Sensors.dx;
-            DeltaY = Sensors.dy;
-            FlowSqual = Sensors.quality;
-            if (gyroFresh &&
-                FC_FlowGyro (Sensors.flow_ms, Sensors.flow_interval_ms, rate, rate + 1, rate + 2))
-                FC_Flow (DeltaX, DeltaY, FlowSqual, Sensors.observation, Sensors.motion,
-                         Sensors.shutter, dt, rate[0], rate[1], rate[2], Sensors.flow_ms);
-            else
-                FC_FlowGap ();
-        } else
-            FC_FlowGap ();
-        if (!FC_NavigationSubmit (now) && flight.phase != PhaseStopped) stop_for (StopNavSubmit);
-        FC_Refresh (now);
-    }
+    if (phase == 7) navigation_tick (now);
     if (phase == 5) {
         /* The optical fusion tick was exceeding 1 ms. Use the latest
          * refreshed navigation state here, before the next prediction. */
@@ -1788,8 +1807,8 @@ void TIM1_UP_IRQHandler (void) {
     if ((phase & 1U) == 0) Capture_Push (now);
 #endif
 #if !G9_BENCH_CAPTURE
-    /* The fastest stream period is 4 ms. Pack on the two attitude ticks. */
-    if ((phase & 3U) == 1) {
+    /* Stopped carry snapshots use the 2 ms IMU ticks for exact 10 ms spacing. */
+    if (FL_CarryActive () ? !(phase & 1U) : (phase & 3U) == 1) {
         static uint8_t transitions, mode, cause;
         if (transitions != flight.transitions || mode != flight.mode || cause != flight.cause) {
             transitions = flight.transitions;

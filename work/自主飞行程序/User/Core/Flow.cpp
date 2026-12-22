@@ -79,15 +79,17 @@ static bool usable_image (const FlowSample& s, unsigned mode) {
            s.quality >= (s.shutter >= max_shut[mode] ? min_qual[2] : min_qual[mode]);
 }
 
-bool FlowConfidence::push (const FlowSample& s, uint32_t stamp) {
+bool FlowConfidence::push (const FlowSample& s, uint32_t stamp, uint16_t span) {
     unsigned mode = s.observation >> 6;
-    if (!usable_image (s, mode) || (s.motion & 1) || s.dt != .008f) {
+    // TIM1 and the millisecond clock are separate. A complete burst can
+    // straddle an extra millisecond without missing an exposure.
+    if (!usable_image (s, mode) || (s.motion & 1) || span < 7 || span > 9) {
         reset ();
         return false;
     }
-    if (stamp - last != 8U) samples = 0;
+    if (!credit || stamp - last != span) credit = 1;
+    else if (!ready ()) credit += span;
     last = stamp;
-    if (!ready ()) ++samples;
     return ready ();
 }
 
@@ -185,8 +187,8 @@ bool FlowVelocity::update (const FlowSample& s, float yaw) {
 }
 
 bool FlowStream::ingest (const FlowSample& s, const FlowGeometryMean& geom, uint32_t stamp,
-                         bool allow_warning) {
-    if (primed && (stamp - last_ms != 8U || s.dt != .008f)) gap ();
+                         uint16_t span, bool allow_warning) {
+    if (primed && (stamp - last_ms != span || span < 7 || span > 9)) gap ();
     last_ms = stamp;
     float step;
     if (!convert (s, flow_arm (), geom.view, &step, allow_warning)) return false;

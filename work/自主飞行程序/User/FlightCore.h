@@ -59,6 +59,21 @@ typedef struct {
 
 void FC_NavigationDiagnostics (uint32_t now, FC_NavDiagnostics_t *result);
 
+/* Detailed result in compact-profile telemetry group 51. */
+enum {
+    FC_FLOW_NONE, FC_FLOW_FUSED, FC_FLOW_QUEUED, FC_FLOW_GYRO,
+    FC_FLOW_GEOMETRY, FC_FLOW_IMAGE, FC_FLOW_ACQUIRING, FC_FLOW_INNOVATION
+};
+
+typedef struct {
+    uint32_t time_ms, shutter;
+    int16_t dx, dy;
+    uint16_t span_ms;
+    uint8_t quality, observation, motion;
+} FC_Optical_t;
+
+void FC_BoardOptical (const FC_Optical_t *burst);
+
 typedef struct {
     uint8_t count;
     float cruise_height, speed, acceleration, dwell, fence, timeout;

@@ -61,14 +61,14 @@ struct FlowSample {
 // Missing frames and bad geometry reset acquisition at the caller.
 class FlowConfidence {
     uint32_t last;
-    uint8_t samples;
+    uint16_t credit; // 0 before the first burst, then 1 plus measured milliseconds
 
 public:
     FlowConfidence () { reset (); }
-    void reset () { last = samples = 0; }
-    bool ready () const { return samples >= 127; } // 126 intervals = 1008 ms
-    uint8_t streak () const { return samples; }
-    bool push (const FlowSample& s, uint32_t stamp);
+    void reset () { credit = 0; }
+    bool ready () const { return credit > 1008; }
+    uint8_t streak () const { return uint8_t ((credit + 7) / 8); }
+    bool push (const FlowSample& s, uint32_t stamp, uint16_t span);
 };
 
 class FlowVelocity {
@@ -143,7 +143,7 @@ public:
         distrust ();
     }
     // The retained velocity here is world-relative; raw stays body-relative.
-    bool ingest (const FlowSample& s, const struct FlowGeometryMean& geom, uint32_t stamp,
+    bool ingest (const FlowSample& s, const struct FlowGeometryMean& geom, uint32_t stamp, uint16_t span,
                  bool allow_warning = false);
 };
 }

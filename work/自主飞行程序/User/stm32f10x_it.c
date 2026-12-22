@@ -48,65 +48,18 @@ void NMI_Handler(void)
 {
 }
 
-/**
-  * @brief  This function handles Hard Fault exception.
-  * @param  None
-  * @retval None
-  */
-void HardFault_Handler(void)
-{
-  TIM2->CCR1=TIM2->CCR2=TIM2->CCR3=TIM2->CCR4=0;
-  TIM2->CCER=0;
-  /* Go to infinite loop when Hard Fault exception occurs */
-  while (1)
-  {
-  }
+/* Faults share the same terminal motor shutdown. IPSR in the debugger
+ * still identifies the active exception. */
+void HardFault_Handler (void) {
+    TIM2->CCR1 = TIM2->CCR2 = TIM2->CCR3 = TIM2->CCR4 = 0;
+    TIM2->CCER = 0;
+    while (1) {
+    }
 }
 
-/**
-  * @brief  This function handles Memory Manage exception.
-  * @param  None
-  * @retval None
-  */
-void MemManage_Handler(void)
-{
-  TIM2->CCR1=TIM2->CCR2=TIM2->CCR3=TIM2->CCR4=0;
-  TIM2->CCER=0;
-  /* Go to infinite loop when Memory Manage exception occurs */
-  while (1)
-  {
-  }
-}
-
-/**
-  * @brief  This function handles Bus Fault exception.
-  * @param  None
-  * @retval None
-  */
-void BusFault_Handler(void)
-{
-  TIM2->CCR1=TIM2->CCR2=TIM2->CCR3=TIM2->CCR4=0;
-  TIM2->CCER=0;
-  /* Go to infinite loop when Bus Fault exception occurs */
-  while (1)
-  {
-  }
-}
-
-/**
-  * @brief  This function handles Usage Fault exception.
-  * @param  None
-  * @retval None
-  */
-void UsageFault_Handler(void)
-{
-  TIM2->CCR1=TIM2->CCR2=TIM2->CCR3=TIM2->CCR4=0;
-  TIM2->CCER=0;
-  /* Go to infinite loop when Usage Fault exception occurs */
-  while (1)
-  {
-  }
-}
+void MemManage_Handler (void) __attribute__ ((alias ("HardFault_Handler")));
+void BusFault_Handler (void) __attribute__ ((alias ("HardFault_Handler")));
+void UsageFault_Handler (void) __attribute__ ((alias ("HardFault_Handler")));
 
 /**
   * @brief  This function handles SVCall exception.

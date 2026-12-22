@@ -317,7 +317,9 @@ function renderGroups(){
         fields.forEach((k,i)=>{
             const v=d.values[k];
             const value=key==='navigation_health' && k==='flow_result' ?
-                (['0 · 拒绝或尚无输入','1 · 已融合','2 · 已排队，尚未融合'][v]??'未知') :
+                (['0 · 无输入或拒绝','1 · 已融合','2 · 已排队',
+                  '3 · 缺陀螺窗口','4 · 几何窗口无效','5 · 图像或帧间隔未通过',
+                  '6 · 累计连续观测','7 · 速度观测未通过融合检验'][v]??'未知') :
                 v==null?'—':Number.isInteger(v)?v:format(v,3);
             text(list.children[2*i+1],value);
         });

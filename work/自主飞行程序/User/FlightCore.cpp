@@ -711,23 +711,21 @@ void FC_FlowGap (void) {
     flow_vel.gap ();
 }
 
-FC_STAGE uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t motion,
-                 uint32_t shutter, float dt, float gx, float gy, float gz, uint32_t now) {
+static FC_STAGE uint8_t flow_update (const FC_Optical_t& burst, const Vec3& gyro) {
+    uint32_t now = burst.time_ms;
+    uint16_t width = burst.span_ms;
     flow_res = 0;
     FlowSample s;
-    s.dx = dx;
-    s.dy = dy;
-    s.quality = quality;
-    s.observation = obs;
-    s.motion = motion;
-    s.shutter = shutter;
+    s.dx = burst.dx;
+    s.dy = burst.dy;
+    s.quality = burst.quality;
+    s.observation = burst.observation;
+    s.motion = burst.motion;
+    s.shutter = burst.shutter;
     s.height = s.range_age = 0;
     s.tilt_cos = 1;
-    s.gyro = Vec3 (gx, gy, gz);
+    s.gyro = gyro;
 
-    if (!finite (dt) || dt < .001999f || dt > .050001f) { FC_FlowGap (); return 0; }
-    uint16_t width = uint16_t (dt * 1000 + .5f);
-    if (fabsf (dt * 1000 - float (width)) > .001f) { FC_FlowGap (); return 0; }
     s.dt = float (width) / 1000;
     if (lag_on) {
         if (!has_pred) { FC_FlowGap (); return 0; }
@@ -769,27 +767,60 @@ FC_STAGE uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, 
 #endif
     } else {
         ++lost_win;
+        flow_res = FC_FLOW_GEOMETRY;
         flow_vel.gap ();
         confidence.reset ();
         return 0;
     }
     const FlowStream::FilterState prior = flow_vel.filter_state ();
-    if (!flow_vel.ingest (s, geom, now)) {
+    if (!flow_vel.ingest (s, geom, now, width)) {
+        flow_res = FC_FLOW_IMAGE;
         confidence.reset ();
         return 0;
     }
     FC_State.flow_forward = flow_vel.raw.x;
     FC_State.flow_right = flow_vel.raw.y;
-    if (!confidence.push (s, now)) return 0;
+    if (!confidence.push (s, now, width)) {
+        flow_res = confidence.streak () ? FC_FLOW_ACQUIRING : FC_FLOW_IMAGE;
+        return 0;
+    }
     float var = flow_vel.variance + geom.err_sq (FC_Parameter (24), s.dt);
-    flow_res = nav.flow_world (flow_vel.filtered, var, now);
-    if (flow_res) ++fused_flow;
-    else if (nav.valid_xy (now)) flow_vel.reject (prior);
+    if (nav.flow_world (flow_vel.filtered, var, now)) {
+        ++fused_flow;
+        flow_res = FC_FLOW_FUSED;
+        return 1;
+    }
+    flow_res = FC_FLOW_INNOVATION;
+    if (nav.valid_xy (now)) flow_vel.reject (prior);
     else {
         confidence.reset ();
         flow_vel.gap ();
     }
-    return flow_res;
+    return 0;
+}
+
+void FC_BoardOptical (const FC_Optical_t *burst) {
+    Vec3 gyro;
+    if (!FC_FlowGyro (burst->time_ms, burst->span_ms, &gyro.x, &gyro.y, &gyro.z)) {
+        FC_FlowGap ();
+        flow_res = FC_FLOW_GYRO;
+        return;
+    }
+    flow_update (*burst, gyro);
+}
+
+// Scalar adapter for host replay with a pre-integrated gyro window.
+uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t motion,
+                 uint32_t shutter, float dt, float gx, float gy, float gz, uint32_t now) {
+    if (finite (dt) && dt >= .001999f && dt <= .050001f) {
+        uint16_t width = uint16_t (dt * 1000 + .5f);
+        if (fabsf (dt * 1000 - float (width)) <= .001f) {
+            const FC_Optical_t burst = {now, shutter, dx, dy, width, quality, obs, motion};
+            return flow_update (burst, Vec3 (gx, gy, gz));
+        }
+    }
+    FC_FlowGap ();
+    return 0;
 }
 
 uint8_t FC_Magnetic (float mx, float my, float mz, float norm, float decl, float dt) {

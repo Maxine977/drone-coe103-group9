@@ -73,8 +73,6 @@ float Height; //高度，单位：cm
 
 uint8_t RedefineHeightFlag; //重定高度标志位，用于定高模式和定点模式切换时高度的平滑过渡
 
-int16_t DeltaX, DeltaY; //光流原始数据
-uint8_t FlowSqual;      //光流图像质量，低于阈值时任务暂停并降落
 
 float ForwardAcc, ForwardVel; //向前的加速度，向前的速度
 float ForwardAccCor;          //向前加速度的校正量
@@ -983,7 +981,10 @@ static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uin
     }
     if (group == 52 || group == 35 || group == 36)
         return Telemetry_Pack (group, &t, payload, length, sample_ms);
-    if (group == 51 || group == 58) FC_NavigationDiagnostics (t.now, &t.navigation);
+    if (group == 51 || group == 58) {
+        FC_NavigationDiagnostics (t.now, &t.navigation);
+        return Telemetry_Pack (group, &t, payload, length, sample_ms);
+    }
     t.mag_ms = Sensors.mag_ms;
     t.baro_ms = Sensors.baro_ms;
     t.flow_ms = Sensors.flow_ms;
@@ -1557,19 +1558,16 @@ static IRQ_STAGE void navigation_tick (uint32_t now) {
      * Process after prediction, before optical input; never retimestamp it. */
     if (FC_NavigationActive () && LinkPending && LinkRequest[2] == 9) link_tick (now);
     if (SensorHub_Flow (now)) {
-        float dt = (float)Sensors.flow_interval_ms * .001f, rate[3];
-        DeltaX = Sensors.dx;
-        DeltaY = Sensors.dy;
-        FlowSqual = Sensors.quality;
         if (Sensors.motion & 0x80U) {
-            carry_dx += DeltaX;
-            carry_dy += DeltaY;
+            carry_dx += Sensors.dx;
+            carry_dy += Sensors.dy;
         }
-        if (gyroFresh &&
-            FC_FlowGyro (Sensors.flow_ms, Sensors.flow_interval_ms, rate, rate + 1, rate + 2))
-            FC_Flow (DeltaX, DeltaY, FlowSqual, Sensors.observation, Sensors.motion,
-                     Sensors.shutter, dt, rate[0], rate[1], rate[2], Sensors.flow_ms);
-        else
+        if (gyroFresh) {
+            const FC_Optical_t burst = {Sensors.flow_ms, Sensors.shutter, Sensors.dx, Sensors.dy,
+                                       Sensors.flow_interval_ms, Sensors.quality,
+                                       Sensors.observation, Sensors.motion};
+            FC_BoardOptical (&burst);
+        } else
             FC_FlowGap ();
     } else
         FC_FlowGap ();

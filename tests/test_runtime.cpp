@@ -46,13 +46,50 @@ static void flow_trust() {
         CHECK(f.update(s));base=f.variance;
         for(unsigned i=0;i<=128;++i){
             CHECK(f.update(s)&&f.variance==base);
-            CHECK(confidence.push(s,i*8)==(i>=126));
+            CHECK(confidence.push(s,i*8,8)==(i>=126));
         }
-        s.quality=84;CHECK(!confidence.push(s,129*8));
-        s.quality=120;s.shutter=0;CHECK(!confidence.push(s,130*8));
-        s.shutter=65520;s.motion=1;CHECK(!confidence.push(s,131*8));
+        s.quality=84;CHECK(!confidence.push(s,129*8,8));
+        s.quality=120;s.shutter=0;CHECK(!confidence.push(s,130*8,8));
+        s.shutter=65520;s.motion=1;CHECK(!confidence.push(s,131*8,8));
         s.motion=0;
     }
+}
+
+static void flow_cadence() {
+    // Complete bursts with 7/9 ms timestamps, including a clock wrap.
+    const unsigned start=0xffffff00U;
+    FC_Init();FC_SeedAttitude(0,0,1,0);
+    unsigned elapsed=0, range_at=0, imu_at=start-100;
+    for(unsigned n=0;n<=160;++n) {
+        unsigned width=n%2?7:9;
+        if(n)elapsed+=width;
+        while(int32_t(start+elapsed-imu_at)>=0) {
+            CHECK(FC_GyroSample(imu_at,0,0,0));
+            imu_at+=2;
+        }
+        if(n==0||elapsed-range_at>=32){
+            CHECK(FC_Range(.7f,start+elapsed));
+            range_at=elapsed;
+        }
+        CHECK(FC_PredictAt(0,0,1,start+elapsed));
+        const FC_Optical_t burst={start+elapsed,100,0,0,uint16_t(width),110,63,0x10};
+        FC_BoardOptical(&burst);
+        FC_NavDiagnostics_t d;
+        FC_NavigationDiagnostics(start+elapsed,&d);
+        CHECK(d.flow_result==(n==0?FC_FLOW_GEOMETRY:elapsed<1015?FC_FLOW_ACQUIRING:FC_FLOW_FUSED));
+    }
+    // A real missing window must break the lock, even if the next
+    // packet itself has a normal duration and good image quality.
+    CHECK(FC_PredictAt(0,0,1,start+elapsed+16));
+    CHECK(!FC_Flow(0,0,110,63,0x10,100,.008f,0,0,0,start+elapsed+16));
+    FC_NavDiagnostics_t d;
+    FC_NavigationDiagnostics(start+elapsed+16,&d);
+    CHECK(!d.valid&&d.flow_result==FC_FLOW_ACQUIRING);
+    FC_Optical_t burst={start+elapsed+24,100,0,0,8,110,63,0x10};
+    FC_ResetEstimator();
+    FC_BoardOptical(&burst);
+    FC_NavigationDiagnostics(burst.time_ms,&d);
+    CHECK(!d.valid&&d.flow_result==FC_FLOW_GYRO);
 }
 
 static void challenging_surface() {
@@ -190,24 +227,24 @@ static void flow_model() {
     FlowStream stream;
     FlowGeometryMean geom={1,0,1,0,0,FlowView()};
     s.gyro.z=0; s.dx=-1; s.dy=0;
-    CHECK(stream.ingest(s,geom,8));
+    CHECK(stream.ingest(s,geom,8,8));
     float step=stream.config.rad_count/s.dt;
     CHECK(fabsf(stream.variance-(.04f*.04f+step*step/6))<1.e-7f);
     float first=stream.variance;
-    for(unsigned t=16;t<=160;t+=8) CHECK(stream.ingest(s,geom,t));
+    for(unsigned t=16;t<=160;t+=8) CHECK(stream.ingest(s,geom,t,8));
     CHECK(stream.variance<first*.25f);
     stream.distrust(); s.dx=0;
-    CHECK(stream.ingest(s,geom,168)&&stream.filtered.x>0&&stream.variance<first);
-    CHECK(stream.ingest(s,geom,184)&&stream.filtered.x==0&&stream.variance==first);
+    CHECK(stream.ingest(s,geom,168,8)&&stream.filtered.x>0&&stream.variance<first);
+    CHECK(stream.ingest(s,geom,184,8)&&stream.filtered.x==0&&stream.variance==first);
 
     // A high-quality, off-centre stripe can look like horizontal motion
     // during a vertical manoeuvre. Its uncertainty must survive a long streak.
     geom.view.climb=.5f;
-    for(unsigned t=192;t<=400;t+=8) CHECK(stream.ingest(s,geom,t));
+    for(unsigned t=192;t<=400;t+=8) CHECK(stream.ingest(s,geom,t,8));
     CHECK(stream.variance>=.01f && stream.filtered.norm()==0);
     geom.view.climb=-.5f;
     float rise=stream.variance;
-    CHECK(stream.ingest(s,geom,408)&&fabsf(stream.variance-rise)<1.e-6f);
+    CHECK(stream.ingest(s,geom,408,8)&&fabsf(stream.variance-rise)<1.e-6f);
 
     // For pure roll the right axis has the largest one-count displacement.
     // Compare the bound against a finite difference, including camera offset.
@@ -506,6 +543,7 @@ static void default_course() {
     CHECK(plan.waypoint[3][0]==0 && plan.waypoint[3][1]==0);
 }
 int main() {
+    flow_cadence();
     mission_heading();
     default_course();
     test_control_bank();adaptive_trim();launch_trim();

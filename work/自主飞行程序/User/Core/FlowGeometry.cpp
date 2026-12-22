@@ -58,15 +58,17 @@ bool FlowGeometry::mean (uint32_t opt_ms, uint16_t width, uint16_t delay,
     const Sample *newer = &samples[index];
     int32_t offset = int32_t (newer->time - end);
     if (offset < -MaximumTailMs) return false;
-    float begin = -float (width), covered = 0, ix = 0, iy = 0, energy = 0;
+    const int32_t begin = -int32_t (width);
+    unsigned covered = 0;
+    float ix = 0, iy = 0, energy = 0;
     unsigned age = 0;
     // Interpolate tilt and climb at the exposure midpoint, including a held tail.
     const Sample *a = newer, *b = newer;
     float mix = 0;
     if (offset < 0) {
         if (newer->age == 255) return false;
-        float span = -fmaxf (begin, float (offset));
-        covered = span;
+        covered = unsigned (-(offset > begin ? offset : begin));
+        float span = float (covered);
         ix = newer->x * span;
         iy = newer->y * span;
         energy = (newer->x * newer->x + newer->y * newer->y) * span;
@@ -84,44 +86,46 @@ bool FlowGeometry::mean (uint32_t opt_ms, uint16_t width, uint16_t delay,
         }
         // Regular 125 Hz bursts cover exactly one segment. No clipping
         // or interpolation of its two endpoints is needed on this path.
-        if (right_ms == 0 && left_ms == -int32_t (width)) {
+        if (right_ms == 0 && left_ms == begin) {
             if (width > MaximumGapMs || older.age == 255 || newer->age == 255) return false;
             a = &older;
             b = newer;
             mix = .5f;
             age = older.age > newer->age ? older.age : newer->age;
             float x0 = older.x, x1 = newer->x, y0 = older.y, y1 = newer->y;
-            covered = float (width);
-            ix = (x0 + x1) * covered * .5f;
-            iy = (y0 + y1) * covered * .5f;
-            energy = (x0*x0 + x0*x1 + x1*x1 + y0*y0 + y0*y1 + y1*y1) * covered / 3;
+            covered = width;
+            ix = (x0 + x1) * float (width) * .5f;
+            iy = (y0 + y1) * float (width) * .5f;
+            energy = (x0*x0 + x0*x1 + x1*x1 + y0*y0 + y0*y1 + y1*y1) * float (width) / 3;
             break;
         }
-        float left = fmaxf (begin, float (left_ms)), right = fminf (0, float (right_ms));
+        int32_t left = left_ms > begin ? left_ms : begin;
+        int32_t right = right_ms < 0 ? right_ms : 0;
         if (right > left) {
             uint32_t span = newer->time - older.time;
             if (span > MaximumGapMs || older.age == 255 || newer->age == 255) return false;
-            if (left <= begin * .5f && right >= begin * .5f) {
+            if (2 * left <= begin && 2 * right >= begin) {
                 a = &older;
                 b = newer;
-                mix = (begin * .5f - float (left_ms)) / float (span);
+                mix = (float (begin) * .5f - float (left_ms)) / float (span);
             }
-            float u = (left - float (left_ms)) / float (span),
-                  v = (right - float (left_ms)) / float (span), length = right - left;
+            float u = float (left - left_ms) / float (span);
+            float v = float (right - left_ms) / float (span);
+            float length = float (right - left);
             float x0 = older.x + (newer->x - older.x) * u, y0 = older.y + (newer->y - older.y) * u;
             float x1 = older.x + (newer->x - older.x) * v, y1 = older.y + (newer->y - older.y) * v;
             ix += (x0 + x1) * length * .5f;
             iy += (y0 + y1) * length * .5f;
             energy += (x0 * x0 + x0 * x1 + x1 * x1 + y0 * y0 + y0 * y1 + y1 * y1) * length / 3;
-            covered += length;
+            covered += unsigned (right - left);
             if (older.age > age) age = older.age;
             if (newer->age > age) age = newer->age;
         }
-        if (float (left_ms) <= begin + .0001f) break;
+        if (left_ms <= begin) break;
         newer = &older;
     }
 
-    if (fabsf (covered - float (width)) > .0001f) return false;
+    if (covered != width) return false;
     float x = ix / float (width), y = iy / float (width), norm2 = x * x + y * y;
     if (!finite (norm2) || norm2 < .16f * (1 - 1.e-6f)) return false;
     float ratio = fmaxf (energy / float (width) - norm2, 0) / norm2;

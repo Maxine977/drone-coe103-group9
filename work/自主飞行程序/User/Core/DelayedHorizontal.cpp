@@ -188,7 +188,7 @@ DelayedHorizontal::observe (const FlowSample& input, uint32_t time, uint16_t wid
         flow_gap ();
         return ObservationRejected;
     }
-    if (gated && !confidence.push (s, time)) {
+    if (gated && !confidence.push (s, time, width)) {
         // push retains the new streak across good acquisition samples.
         discard_pending ();
         return ObservationRejected;

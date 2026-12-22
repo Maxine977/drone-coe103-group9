@@ -82,3 +82,25 @@ class CarryTest(unittest.TestCase):
         self.assertEqual(len(self.route.window),1)
         self.assertEqual(self.route.lost,61)
         self.assertEqual(self.route.gaps[0]['before'],1400)
+
+    def test_short_renewal_keeps_hold_but_151_ms_breaks_it(self):
+        for _ in range(140):
+            self.send()
+        s = self.route.previous._replace(sequence=1,time_ms=1538)
+        self.assertEqual(self.route.push(s)['index'],0)
+        self.assertEqual(len(self.route.gaps),1)
+        self.route = Route()
+        for _ in range(140):
+            self.send()
+        s = self.route.previous._replace(sequence=1,time_ms=self.route.previous.time_ms+151)
+        self.assertIsNone(self.route.push(s))
+        self.assertEqual(len(self.route.window),1)
+
+    def test_short_measured_leg_is_opt_in_and_does_not_scale_positions(self):
+        for threshold, count in ((.6,2),(.25,3)):
+            self.route = Route(threshold)
+            for x,y in [(0,0),(4300,-60),(4200,1060)]:
+                for _ in range(520):
+                    self.send(x,y)
+            self.assertEqual(len(self.route.points),count)
+        self.assertEqual(self.route.points[-1]['xy_mm'],(4200,1060))

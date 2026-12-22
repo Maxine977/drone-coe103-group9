@@ -49,7 +49,10 @@ def center(samples):
 
 
 class Route:
-    def __init__(self):
+    def __init__(self, min_progress=.60):
+        if not 0 < min_progress <= 1:
+            raise ValueError('进度比例必须在 (0, 1] 内')
+        self.min_progress = min_progress
         self.window = deque()
         self.points = []
         self.previous = None
@@ -70,10 +73,11 @@ class Route:
             if not step or elapsed != 10*step:
                 self.gaps.append(dict(before=self.previous.time_ms, after=s.time_ms,
                                       previous_seq=self.previous.sequence, sequence=s.sequence))
-                self.window.clear()
                 step = max(1,round(elapsed/10))
             self.lost += step-1
-            if step > 15:
+            # A renewed subscription may restart sequence numbers while the
+            # board clock and estimator keep running. Bound the actual gap.
+            if elapsed > 150:
                 self.window.clear()
         else:
             self.first = s.time_ms
@@ -91,7 +95,7 @@ class Route:
             length = math.dist(ROUTE[i], ROUTE[i-1])
             along = sum((a-b)*(u-v) for a, b, u, v in
                         zip((s.x_mm, s.y_mm), last, ROUTE[i], ROUTE[i-1])) / length
-            if along < 600*length:
+            if along < 1000*self.min_progress*length:
                 return
             self.moving = True
         w = self.window
@@ -121,6 +125,7 @@ class Route:
     def summary(self):
         span = self.previous.time_ms-self.first if self.previous else 0
         return dict(points=self.points, complete=len(self.points)==len(ROUTE),
+                    min_progress=self.min_progress,
                     received=self.samples, lost=self.lost, gaps=self.gaps,
                     received_hz=1000*(self.samples-1)/span if span else 0)
 
@@ -136,10 +141,10 @@ def cue(index):
         winsound.Beep(1500, 180)
 
 
-def record(link, folder, sound=cue, seconds=240):
+def record(link, folder, sound=cue, seconds=240, min_progress=.60):
+    route = Route(min_progress)
     decoder = StreamDecoder(radio=link.radio)
     session = secrets.randbelow(65535)+1
-    route = Route()
     seq = 0
     start = last = time.monotonic()
     renew = start
@@ -192,6 +197,8 @@ def record(link, folder, sound=cue, seconds=240):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('port',nargs='?',default='COM8')
+    p.add_argument('--min-progress',type=float,default=.60,
+                   help='手持报点要求的最小航段进度比例，默认 0.60')
     p.add_argument('--profile',choices=['nrf-v2','uart-raw32'],default='nrf-v2')
     args = p.parse_args()
     folder = Path('build')/datetime.now().strftime('carry100-%Y%m%d-%H%M%S')
@@ -205,7 +212,7 @@ def main():
                 if pending:
                     pending.pop().result()
                 pending.append(audio.submit(cue, index))
-            record(link,folder,signal)
+            record(link,folder,signal,min_progress=args.min_progress)
             if pending:
                 pending.pop().result()
     finally:

@@ -503,10 +503,48 @@ static void launch_handoff() {
         if(t>=2072)CHECK(FC_State.horizontal_valid);
     }
     FC_StopMission();
-    CHECK(FC_StartMission(2240,0) && FC_State.x==0 && FC_State.origin_x==0);
+    FC_FlowGap();
+    for(unsigned t=2248;t<=2720;t+=8) {
+        CHECK(FC_BoardPredict(0,0,1,t,1));
+        if(t%40==0)CHECK(FC_Range(.48f,t));
+    }
+    CHECK(FC_StartMission(2720,0) && FC_State.x==0 && FC_State.origin_x==0);
+    // A second climb after stale flow history. True forward speed ramps
+    // to 0.25 m/s in 240 ms, while the IMU over-reports the acceleration.
+    float previous=0, largest_step=0;
+    for(unsigned t=2728;t<=3600;t+=8) {
+        bool ramp=t<=2960;
+        CHECK(FC_BoardPredict(ramp?-.13f:0,0,1,t,0));
+        if(t%40==0)CHECK(FC_Range(.48f,t));
+        if(!ramp)FC_Flow(-2,0,100,63,128,100,.008f,0,0,0,t);
+        FC_Refresh(t);
+        largest_step=fmaxf(largest_step,fabsf(FC_State.x-previous));
+        previous=FC_State.x;
+        CHECK(!FC_State.horizontal_valid && FC_State.origin_x==0);
+    }
+    CHECK(fabsf(FC_State.vx-.25f)<.03f && fabsf(FC_State.x-.19f)<.022f && largest_step<.015f);
 }
 
 static void mission_heading() {
+    // A 9 ms scheduler cadence samples the pad every 45 ms. Small
+    // heading noise across the wrap must still be averaged.
+    FC_Init();
+    FC_SeedAttitude(0,0,1,g9::pi-.02f);
+    for(unsigned t=9;t<=2979;t+=9) {
+        CHECK(FC_Attitude(0,0,1,0,0,.013333333f,.009f));
+        CHECK(FC_BoardPredict(0,0,1,t,1));
+        if(t%45==0)CHECK(FC_Range(1,t));
+    }
+    CHECK(FC_StartMission(2979,0));
+    CHECK(fabsf(FC_State.yaw-.02f)<.001f);
+    FC_StopMission();
+    // The aircraft is turned on the pad immediately before the next start.
+    for(unsigned t=2988;t<=4500;t+=9) {
+        CHECK(FC_Attitude(0,0,1,0,0,t>4050?2.f:0,.009f));
+        CHECK(FC_BoardPredict(0,0,1,t,1));
+        if(t%45==0)CHECK(FC_Range(1,t));
+    }
+    CHECK(FC_StartMission(4500,0) && fabsf(FC_State.yaw)<4*g9::pi/180);
     // History older than three seconds must not displace the launch axis.
     // The 75 samples straddle +/-pi and end one degree past the mean.
     FC_Init();

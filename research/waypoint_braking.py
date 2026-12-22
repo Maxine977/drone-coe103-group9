@@ -8,7 +8,7 @@ from sim.physics import Board, Sensors
 from sim.rigid_body import Parameters, RigidBody
 
 
-def run(binary, acceleration, lateral=False, first_only=False):
+def run(binary, acceleration, lateral=False, first_only=False, second_approach=False):
     board = Board(binary.resolve())
     board.configure(5, 1, width=3.5)
     plant = RigidBody(Parameters())
@@ -20,16 +20,30 @@ def run(binary, acceleration, lateral=False, first_only=False):
     peak_lateral = 0.
     settled_ms = None
     last_direction = reversals = stable_ticks = 0
+    second_push = second_dwell = approach_speed = None
+    crossing_speed = None
+    second_peak = 0.
     for ms in range(1, 150001):
         if ms % 50 == 0:
             board.lib.Board_Remote(0, 0, 0, 0)
         elapsed = ms - dwell if dwell is not None else -1
-        force_x = plant.p.mass_kg * acceleration if 0 < elapsed <= 200 else 0.
-        plant.step(pwm, force=(0., force_x, 0.) if lateral else (force_x, 0., 0.))
+        if second_approach and second_push is None and dwell is not None and plant.position[1] >= 3.15:
+            second_push = ms
+            approach_speed = plant.velocity[1]
+        push_time = ms - second_push if second_push is not None else -1
+        active = 0 <= push_time < 200 if second_approach else 0 < elapsed <= 200
+        force_x = plant.p.mass_kg * acceleration if active else 0.
+        plant.step(pwm, force=(0., force_x, 0.) if lateral or second_approach else (force_x, 0., 0.))
         out = sensors.step(board, plant, ms, plant.p.nominal_voltage)
         if ms == 2000 and (board.lib.Board_Command(1) or board.lib.Board_Command(2)):
             raise RuntimeError("board rejected mission start")
         pwm = out[4:8]
+        if out[3] == 1 and out[1] in (2, 3):
+            second_peak = max(second_peak, plant.position[1] - 3.5)
+            if plant.position[1] >= 3.5 and crossing_speed is None:
+                crossing_speed = plant.velocity[1]
+            if out[1] == 3 and second_dwell is None:
+                second_dwell = ms
         if dwell is None and out[1] == 3:
             dwell = ms
             start_x = plant.position[0]
@@ -61,7 +75,9 @@ def run(binary, acceleration, lateral=False, first_only=False):
                 peak_overshoot_cm=100*peak_x, peak_forward_mps=peak_speed,
                 outward_cm=100*outward, reverse_mps=reverse_speed,
                 lateral_peak_cm=100*peak_lateral, lateral_reversals=reversals,
-                lateral_settled_ms=settled_ms)
+                lateral_settled_ms=settled_ms, second_push_ms=second_push,
+                second_overshoot_cm=100*second_peak, second_crossing_mps=crossing_speed,
+                second_dwell_ms=second_dwell, speed_at_35cm_mps=approach_speed)
 
 
 if __name__ == "__main__":
@@ -70,5 +86,6 @@ if __name__ == "__main__":
     parser.add_argument("--acceleration", type=float, default=1.)
     parser.add_argument("--lateral", action="store_true")
     parser.add_argument("--first-only", action="store_true")
+    parser.add_argument("--second-approach", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(run(args.board, args.acceleration, args.lateral, args.first_only)))
+    print(json.dumps(run(args.board, args.acceleration, args.lateral, args.first_only, args.second_approach)))

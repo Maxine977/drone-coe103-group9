@@ -390,6 +390,18 @@ static void waypointRecovery() {
     in.position=Vec3(.45f,0,1);m.update(in,.008f);
     CHECK(m.state==Return&&m.stable_sec==0&&m.control.world_cmd.x<0);
     // Same distance, different closing speeds. A fast crossing needs
+    // reverse thrust on the second leg in either field direction, even
+    // with 29 cm still to travel. A stationary vehicle must pull in.
+    for(int d=-1;d<=1;d+=2) {
+        PositionControl c;
+        Vec3 start(5,0,1), end(5,d*3.5f,1), p(5,d*3.21f,1), v(0,d*.35f,0);
+        for(int i=0;i<200;++i)CHECK(c.update(p,end,d*pi/2,.008f,&v,&start,false,FastRecovery));
+        CHECK(d*c.world_cmd.y<0);
+        v.y=0;
+        for(int i=0;i<300;++i)CHECK(c.update(p,end,d*pi/2,.008f,&v,&start,false,FastRecovery));
+        CHECK(d*c.world_cmd.y>.25f);
+    }
+    // On the first leg the same near-point controller must still start
     // braking even before the centre, a stationary airframe needs pull-in.
     for(int fast=0;fast<2;++fast) {
         Mission n;in.position=Vec3(0,0,1);CHECK(n.start(in));n.update(in,.008f);

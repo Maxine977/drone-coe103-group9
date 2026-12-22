@@ -127,7 +127,11 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
         // Budget for the lag between velocity command and actual braking.
         // At 0.4 m/s and 0.3 m/s^2 this reserves another 18 cm.
         float closing = velocity->dot (along);
-        float remaining = e.dot (along) - .65f * closing * fabsf (closing) / config.acc;
+        // Include command/airframe delay on the later legs. A speed error
+        // at a corner still needs braking before the near-point blend.
+        float stop_distance = closing * fabsf (closing) / config.acc;
+        if (response == FastRecovery) e = e - along * (.5f * stop_distance);
+        float remaining = e.dot (along) - .65f * stop_distance;
         float forward = approach_speed (k * remaining - damping * closing, k, config.acc);
         goal = side * cross + along * clamp (forward, -room, room);
         // At the corner, brake tangential motion even when the radial

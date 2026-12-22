@@ -78,27 +78,26 @@ static Vec3 field_axes (const Vec3& v) {
 
 static struct {
     enum { Count = 75 };
-    float x[Count], y[Count], sx, sy;
+    float yaw[Count], sum, reference;
     uint32_t last;
     unsigned head, n;
 } pad;
 
 static void pad_sample (uint32_t now, bool stopped) {
     uint32_t age = now - pad.last;
-    if (!stopped || age > 40) pad.n = 0;
+    if (!stopped || age > 64) pad.n = 0;
     if (!stopped || (pad.n && age < 40)) return;
+    // Unwrap pad samples about their initial heading.
     if (!pad.n) {
-        pad.sx = pad.sy = 0;
-        pad.head = 0;
+        pad.reference = inertial_yaw;
+        pad.sum = 0;
     }
     unsigned j = pad.head;
     if (pad.n == pad.Count) {
-        pad.sx -= pad.x[j];
-        pad.sy -= pad.y[j];
+        pad.sum -= pad.yaw[j];
     } else ++pad.n;
-    sin_cos (inertial_yaw, pad.y[j], pad.x[j]);
-    pad.sx += pad.x[j];
-    pad.sy += pad.y[j];
+    pad.yaw[j] = wrap (inertial_yaw - pad.reference);
+    pad.sum += pad.yaw[j];
     pad.head = j + 1 == pad.Count ? 0 : j + 1;
     pad.last = now;
 }
@@ -785,7 +784,7 @@ static FC_STAGE uint8_t flow_update (const FC_Optical_t& burst, const Vec3& gyro
     // Use clean velocity samples during launch acquisition, while route
     // authority still requires the full confidence window.
     bool locked = confidence.push (s, now, width);
-    if (!locked && !(mission.state == Takeoff && !mission.acquired && !nav.has_flow && confidence.streak () >= 9)) {
+    if (!locked && !(mission.state == Takeoff && !mission.acquired && nav.unaided (now) && confidence.streak () >= 9)) {
         flow_res = confidence.streak () ? FC_FLOW_ACQUIRING : FC_FLOW_IMAGE;
         return 0;
     }
@@ -1006,11 +1005,14 @@ FC_STAGE uint8_t FC_StartMission (uint32_t now, uint8_t low) {
     bool ok = launch_xy.valid () && mission.start (i);
     if (ok) {
         pivot = launch_xy;
-        field_zero = pad.n && now - pad.last <= 40 &&
-                     pad.sx * pad.sx + pad.sy * pad.sy > .25f * pad.n * pad.n
-                   ? atan2f (pad.sy, pad.sx) : inertial_yaw;
+        float offset = 0;
+        if (pad.n && now - pad.last <= 64) {
+            offset = wrap ((inertial_yaw - pad.reference) - pad.sum / pad.n);
+            if (fabsf (offset) > 4 * pi / 180) offset = 0;
+        }
+        field_zero = inertial_yaw - offset;
         sin_cos (field_zero, field_sin, field_cos);
-        FC_State.yaw = wrap (inertial_yaw - field_zero);
+        FC_State.yaw = offset;
         mission.yaw_ref = 0;
         pad.n = compass.n = 0;
         compass.correction = 0;

@@ -216,6 +216,36 @@ static void legHeadings() {
 }
 
 static void waypointRecovery() {
+    // Same displacement at the pad, on the first leg and after a waypoint.
+    // Check the 1.0.32 command through launch and the first leg, including
+    // the handoff from radial hold to line tracking.
+    Mission launch;MissionInput in_launch;
+    in_launch.valid_xy=in_launch.valid_z=true;
+    in_launch.position.z=.85f;
+    CHECK(launch.start(in_launch));
+    in_launch.position.y=.184f;in_launch.velocity.y=.026f;
+    for(int n=0;n<240;++n)launch.update(in_launch,.008f);
+    CHECK(launch.state==Takeoff&&launch.control.world_cmd.y<-.23f&&launch.control.world_cmd.y>-.25f);
+    in_launch.position.z=1;
+    launch.update(in_launch,.008f);
+    CHECK(launch.state==Track&&launch.completed==0&&launch.control.world_cmd.y>-.25f);
+    in_launch.position.x=.282f;
+    for(int n=0;n<240;++n)launch.update(in_launch,.008f);
+    CHECK(launch.control.world_cmd.y<-.25f&&launch.control.world_cmd.y>-.28f);
+    // Complete the first waypoint, turn, then apply the mirrored offset
+    // on the second leg so the actual transition selects FastRecovery.
+    in_launch.position=launch.target;
+    in_launch.velocity=Vec3();
+    for(int n=0;n<400&&launch.completed==0;++n)launch.update(in_launch,.008f);
+    CHECK(launch.completed==1&&launch.target.y==3.5f);
+    for(int n=0;n<620;++n){
+        in_launch.yaw=launch.yaw_ref;
+        launch.update(in_launch,.008f);
+    }
+    in_launch.position=Vec3(5.184f,.282f,1);
+    in_launch.velocity=Vec3(.026f,.156f,0);
+    for(int n=0;n<240;++n)launch.update(in_launch,.008f);
+    CHECK(launch.state==Track&&launch.control.world_cmd.x<-.30f);
     // COM8: leaving (5,0) along +Y at 42.37 s. Correct a northward
     // excursion before advancing at cruise speed. Mirror for the other side.
     for(int d=-1;d<=1;d+=2) {
@@ -224,13 +254,14 @@ static void waypointRecovery() {
         Vec3 p(5+d*.184f,.282f,1), v(d*.026f,.156f,0);
         for(int n=0;n<200;++n) {
             Vec3 prev=c.world_cmd;
-            CHECK(c.update(p,target,pi/2,.008f,&v,&corner));
+            CHECK(c.update(p,target,pi/2,.008f,&v,&corner,false,FastRecovery));
             CHECK((c.world_cmd-prev).norm()<=.002401f&&c.world_cmd.norm()<=.40001f);
         }
         CHECK(d*c.world_cmd.x<-.30f&&d*c.body_cmd.y>.30f&&c.world_cmd.y>.15f);
         c.reset();
         p.y=0;v.y=0;
-        for(int n=0;n<150;++n)CHECK(c.update(p,corner,pi/4,.008f,&v));
+        for(int n=0;n<150;++n)
+            CHECK(c.update(p,corner,pi/4,.008f,&v,0,false,FastRecovery));
         CHECK(d*c.world_cmd.x<-.30f&&near(c.world_cmd.y,0));
     }
     // Equal tangential damping in both directions at a corner.

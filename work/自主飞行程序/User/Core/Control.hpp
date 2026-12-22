@@ -46,6 +46,8 @@ struct PositionConfig {
     bool valid () const;
 };
 
+enum PositionResponse { StandardResponse, FastRecovery };
+
 class PositionControl {
 public:
     PositionConfig config;
@@ -56,7 +58,8 @@ public:
     PositionControl () { reset (); }
 
     bool update (const Vec3& position, const Vec3& target, float yaw, float dt,
-                 const Vec3* velocity = 0, const Vec3* leg_start = 0, bool joining = false);
+                 const Vec3* velocity = 0, const Vec3* leg_start = 0, bool joining = false,
+                 PositionResponse response = StandardResponse);
 };
 
 float fwd_limit (float range, float margin, float brake, float lag);

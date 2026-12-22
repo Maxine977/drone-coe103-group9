@@ -91,7 +91,8 @@ static float approach_speed (float request, float k, float acc) {
 }
 
 bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, float dt,
-                              const Vec3* velocity, const Vec3* leg_start, bool joining) {
+                              const Vec3* velocity, const Vec3* leg_start, bool joining,
+                              PositionResponse response) {
     if (!p.valid () || !target.valid () || !finite (yaw) || !finite (dt) || dt <= 0 || dt > .05f ||
         !config.valid () || (velocity && !velocity->valid ()) || (leg_start && !leg_start->valid ())) {
         reset ();
@@ -106,14 +107,12 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
     // when D = 2*sqrt(K/b)-1. The nominal speed gain is 2.41 /s.
     const float k = 3 * config.kp;
     const float damping = fmaxf (0, 2 * sqrtf (k / 2.41f) - 1);
-    // Give re-centring the same response during the turn and on departure.
-    // Reduce nonlinear attenuation without increasing small-error gain.
     const float correction = .375f * k;
     if (length > .001f && velocity) {
         Vec3 along ((target.x - leg_start->x) / length, (target.y - leg_start->y) / length, 0);
         Vec3 side (-along.y, along.x, 0);
         float cross = approach_speed (k * e.dot (side) - damping * velocity->dot (side),
-                                      correction, config.acc);
+                                      response == FastRecovery ? correction : .75f * k, config.acc);
         // At the largest cross-track errors leave room for forward progress
         // (lateral:forward = 2:1). Do not force motion past the centre.
         const float lateral = .89442719f * config.speed;
@@ -142,7 +141,8 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
     } else if (velocity) {
         // Turn, pad hold and a zero-length return have no preferred axis.
         Vec3 request = goal * k - Vec3 (velocity->x, velocity->y, 0) * damping;
-        goal = limit (request, fminf (config.speed, approach_speed (request.norm (), correction, config.acc)));
+        float brake = response == FastRecovery ? correction : k;
+        goal = limit (request, fminf (config.speed, approach_speed (request.norm (), brake, config.acc)));
     } else {
         // Touchdown keeps the original position-only law.
         float brake = sqrtf (2 * config.acc * goal.norm ());

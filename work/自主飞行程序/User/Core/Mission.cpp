@@ -267,6 +267,9 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
         (state == Dwell || (planar_distance (in.position, leg_src) > recovery &&
                             !in_path (in.position))))
         return fault (Envelope);
+    // Use the standard position response through launch and the first leg.
+    // Enable stronger recovery only after a completed waypoint.
+    PositionResponse response = completed ? FastRecovery : StandardResponse;
     // Keep the field frame fixed. Steer about the departure point before
     // allowing progress, with the angle loop at most 7 degrees ahead.
     if (turning) {
@@ -282,7 +285,8 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
             if (planar_distance (in.position, leg_src) > recovery) return fault (Envelope);
             Vec3 anchor = leg_src;
             if (!index) anchor.z = plan.cruise_z;
-            if (!control.update (in.position, anchor, in.yaw, dt, &in.velocity)) fault (BadInput);
+            if (!control.update (in.position, anchor, in.yaw, dt, &in.velocity, 0, false, response))
+                fault (BadInput);
             return;
         }
         turning = false;
@@ -291,7 +295,7 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     }
     // Track the same centre throughout approach, confirmation and dwell.
     const Vec3* start = state == Takeoff ? 0 : (index == 0 ? &origin : &leg_src);
-    if (!control.update (in.position, target, in.yaw, dt, &in.velocity, start, joining)) {
+    if (!control.update (in.position, target, in.yaw, dt, &in.velocity, start, joining, response)) {
         fault (BadInput);
         return;
     }

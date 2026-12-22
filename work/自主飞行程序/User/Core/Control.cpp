@@ -116,18 +116,18 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
         const float lateral = .89442719f * config.speed;
         cross = clamp (cross, -lateral, lateral);
         float room = sqrtf (fmaxf (0, config.speed * config.speed - cross * cross));
-        // Retain the 0.4 m/s cruise braking point without overdamping the
-        // last few centimetres. The extra term has zero slope at rest.
+        // Budget for the lag between velocity command and actual braking.
+        // At 0.4 m/s and 0.3 m/s^2 this reserves another 18 cm.
         float closing = velocity->dot (along);
-        float remaining = e.dot (along) - .3125f * closing * fabsf (closing) / config.acc;
+        float remaining = e.dot (along) - .65f * closing * fabsf (closing) / config.acc;
         float forward = approach_speed (k * remaining - damping * closing, k, config.acc);
         goal = side * cross + along * clamp (forward, -room, room);
         // At the corner, brake tangential motion even when the radial
         // pull is limited. Blend over 20 cm so the next leg stays smooth.
         float radius = planar_distance (target, p);
         if (radius < .5f) {
-            Vec3 capture = Vec3 (e.x, e.y, 0) * (2 * config.kp) -
-                           Vec3 (velocity->x, velocity->y, 0) * .95f;
+            Vec3 capture = Vec3 (e.x, e.y, 0) * (1.5f * config.kp) -
+                           Vec3 (velocity->x, velocity->y, 0);
             goal = goal + (limit (capture, config.speed) - goal) *
                               clamp ((.5f - radius) * 5, 0, 1);
         }

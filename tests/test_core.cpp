@@ -221,7 +221,7 @@ static void waypointRecovery() {
         PositionControl c;
         Vec3 origin, target(5,0,1), v(0,d*.2f,0);
         for(int n=0;n<100;n++)CHECK(c.update(Vec3(4.9f,0,1),target,0,.008f,&v,&origin));
-        CHECK(d*c.world_cmd.y<-.17f && c.world_cmd.x>.12f);
+        CHECK(d*c.world_cmd.y<-.17f && c.world_cmd.x>.10f && c.world_cmd.x<.14f);
     }
     // COM7 12:31:58Z. Enter the second leg from a completed dwell,
     // then cross the old 30 cm boundary with a live fix.
@@ -341,7 +341,8 @@ static void missionFaults() {
             a.update(pos,.01f);b.update(pos,.01f);
             CHECK(a.state==Track&&b.state==Track&&a.target.x==5&&b.target.x==5);
             CHECK(near(a.control.world_cmd.x,b.control.world_cmd.x));
-            if(i==1050)CHECK(near(a.control.world_cmd.x,.4f));
+            if(i==1000)CHECK(near(a.control.world_cmd.x,.4f));
+            if(i==1050)CHECK(a.control.world_cmd.x>.30f&&a.control.world_cmd.x<.39f);
             if(i==1150)CHECK(a.control.world_cmd.x>0&&a.control.world_cmd.x<.23f);
             if(i==1225)CHECK(a.control.world_cmd.x<0);
         }

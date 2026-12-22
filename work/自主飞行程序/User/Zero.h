@@ -36,7 +36,9 @@ static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int
         /* Some boards already have a factory Z offset near -190. Only extend
          * the Z check when the stored correction independently agrees.
          * A single pose cannot identify accelerometer offsets. */
-        if (abs(v) > (i < 3 ? 160 : 80) &&
+        /* Allow a 1 dps noise margin for the horizontal gyros. Keep
+         * the instantaneous yaw gate and the original mean bound. */
+        if (abs(v) > (i < 3 ? 160 : i == 5 ? 80 : 96) &&
             !(i == 2 && abs(v) <= 256 && abs((int)prior_z) <= 256 && abs(v - prior_z) <= 48))
             return zero_reject(w, (uint8_t)(ZeroRange + i), raw[i]);
         if (!w->count || v < w->lo[i]) w->lo[i] = (int16_t)v;
@@ -46,7 +48,12 @@ static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int
             return zero_reject(w, (uint8_t)(ZeroSpread + i), (int16_t)span);
         if (i >= 3) w->sum[i - 3] += v;
     }
-    return ++w->count == ZeroCount ? ZeroWrite : ZeroSample;
+    if (++w->count < ZeroCount) return ZeroSample;
+    for (unsigned j = 0; j < 2; ++j)
+        if (abs(w->sum[j]) > 80 * ZeroCount)
+            return zero_reject(w, (uint8_t)(ZeroRange + 3 + j),
+                               (int16_t)(w->sum[j] / ZeroCount));
+    return ZeroWrite;
 }
 
 /* Only angular rates have a known zero on a stationary slope. */

@@ -164,7 +164,7 @@ static void test_zero_reference(void) {
     raw[0]=0;raw[5]=81;
     CHECK(zero_push(&w,raw,4,-207)==ZeroMotion && w.reason==6);
 
-    // 1.0.18 checks raw gyro counts, independent of stored calibration.
+    // A stored offset must never mask a large instantaneous rotation.
     for(unsigned axis=3;axis<6;++axis){
         int16_t sample[6]={19,36,1895,0,0,0};
         memset(&w,0,sizeof(w));
@@ -175,8 +175,24 @@ static void test_zero_reference(void) {
         sample[axis]=47;
         CHECK(zero_push(&w,sample,4,-154)==ZeroMotion && w.reason==ZeroSpread+axis && w.detail==33);
         memset(&w,0,sizeof(w));
-        sample[axis]=-81;
+        sample[axis]=axis==5 ? -81 : -97;
         CHECK(zero_push(&w,sample,0,-154)==ZeroMotion && w.reason==ZeroRange+axis);
+    }
+    for(unsigned axis=3;axis<=4;++axis) {
+        int16_t sample[6]={46,135,2045,0,0,0};
+        int sign=axis==3 ? -1 : 1;
+        memset(&w,0,sizeof(w));
+        for(unsigned i=0;i<ZeroCount;++i) {
+            sample[axis]=sign*(i%100==15 ? 83 : 76);
+            CHECK(zero_push(&w,sample,2*i,-3)==(i+1==ZeroCount ? ZeroWrite : ZeroSample));
+        }
+        zero_store(&w,words);
+        CHECK((int16_t)words[axis+1]==sign*76);
+        memset(&w,0,sizeof(w));
+        sample[axis]=sign*81;
+        for(unsigned i=0;i<ZeroCount;++i)
+            CHECK(zero_push(&w,sample,2*i,-3)==(i+1==ZeroCount ? ZeroMotion : ZeroSample));
+        CHECK(w.reason==ZeroRange+axis && w.detail==sign*81);
     }
 }
 

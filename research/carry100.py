@@ -54,6 +54,7 @@ class Route:
         self.points = []
         self.previous = None
         self.lost = 0
+        self.gaps = []
         self.samples = 0
         self.first = None
         self.moving = False
@@ -64,8 +65,13 @@ class Route:
             step = (s.sequence - self.previous.sequence) & 65535
             if not step and not elapsed:
                 return
+            if elapsed <= 0:
+                raise RuntimeError('飞控时钟回退，请重新采集')
             if not step or elapsed != 10*step:
-                raise RuntimeError('飞控时钟或序号不连续，请重新采集')
+                self.gaps.append(dict(before=self.previous.time_ms, after=s.time_ms,
+                                      previous_seq=self.previous.sequence, sequence=s.sequence))
+                self.window.clear()
+                step = max(1,round(elapsed/10))
             self.lost += step-1
             if step > 5:
                 self.window.clear()
@@ -112,7 +118,7 @@ class Route:
     def summary(self):
         span = self.previous.time_ms-self.first if self.previous else 0
         return dict(points=self.points, complete=len(self.points)==len(ROUTE),
-                    received=self.samples, lost=self.lost,
+                    received=self.samples, lost=self.lost, gaps=self.gaps,
                     received_hz=1000*(self.samples-1)/span if span else 0)
 
 
@@ -143,12 +149,12 @@ def record(link, folder, sound=cue, seconds=240):
                 now = time.monotonic()
                 if now-start > seconds:
                     raise RuntimeError('采集超时，已保留数据')
-                if now-last > (1 if route.samples else 4):
+                if now-last > (5 if route.samples else 10):
                     raise RuntimeError('未收到手持快照，请检查固件、停机状态和连接')
                 if now >= renew:
                     seq += 1
                     link.write(Frame(REQUEST,SUBSCRIBE,seq,0,session,bytes([13,10])).encode())
-                    renew = now+.65
+                    renew = now+.29
                 for frame in decoder.feed(link.read(.02)):
                     if frame.session != session:
                         continue

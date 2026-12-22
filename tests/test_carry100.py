@@ -65,3 +65,12 @@ class CarryTest(unittest.TestCase):
         self.n=0
         with self.assertRaises(RuntimeError):
             self.send()
+
+    def test_resubscribe_breaks_dwell(self):
+        for _ in range(140):
+            self.send()
+        s = self.route.previous._replace(sequence=1,time_ms=2016)
+        self.assertIsNone(self.route.push(s))
+        self.assertEqual(len(self.route.window),1)
+        self.assertEqual(self.route.lost,61)
+        self.assertEqual(self.route.gaps[0]['before'],1400)

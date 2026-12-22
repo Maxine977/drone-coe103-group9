@@ -73,8 +73,7 @@ private:
     MissionState suspended;
     float suspended_sec;
     float leg_yaw;
-    enum TurnPhase { TurnDone, TurnHolding, TurnSlewing };
-    uint8_t turn_phase;
+    bool turning;
     void descend (const MissionInput& in, float dt);
     void next_leg ();
     void enter (MissionState s);

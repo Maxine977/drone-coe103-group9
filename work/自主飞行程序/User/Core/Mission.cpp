@@ -51,7 +51,7 @@ void Mission::reset () {
     stop_mot = false;
     hold_touchdown = true;
     acquired = false;
-    turn_phase = TurnDone;
+    turning = false;
 }
 
 bool Mission::configure (const MissionPlan& p) {
@@ -160,11 +160,11 @@ void Mission::next_leg () {
     }
     // Use planned endpoints, including the implicit return. A final point
     // at launch gives no new bearing. Keep the last heading for descent.
-    const Vec3& from = index ? leg_src : origin;
+    const Vec3& from = leg_src;
     if (planar_distance (target, from) < .001f) return;
     leg_yaw = atan2f (target.y - from.y, target.x - from.x);
     if (fabsf (wrap (leg_yaw - yaw_ref)) > 4 * pi / 180)
-        turn_phase = TurnHolding;
+        turning = true;
     else
         yaw_ref = leg_yaw;
 }
@@ -252,13 +252,12 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
         reason = NoFault;
     }
 
-    // Check the entry corridor from the actual join point, but guide along
-    // the planned line from the launch datum even after takeoff drift.
+    // The first turn and the first leg share the launch datum.
     bool joining = false;
     if (state == Takeoff) {
         if (state_sec > 30) return fault (Timeout);
         if (can_steer && fabsf (target.z - in.position.z) <= .1f) {
-            leg_src = in.position;
+            leg_src.z = target.z;
             joining = true;
             next_leg ();
         }
@@ -267,7 +266,7 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     // Tightening arrival confirmation must not cut a hole at a corner.
     const float recovery = fmaxf (.5f, plan.arrival_radius);
     const float offset = planar_distance (in.position, leg_src);
-    if (turn_phase ? offset > recovery :
+    if (turning ? offset > recovery :
         state != Takeoff && planar_distance (in.position, target) > recovery &&
         (state == Dwell || (offset > recovery && !in_path (in.position))))
         return fault (Envelope);
@@ -276,41 +275,33 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     PositionResponse response = completed ? FastRecovery : StandardResponse;
     // Keep the field frame fixed. Steer about the departure point before
     // allowing progress, with the angle loop at most 7 degrees ahead.
-    if (turn_phase) {
+    if (turning) {
         if (state_sec > 12) return fault (Timeout);
         float vx = in.velocity.x, vy = in.velocity.y;
         bool settled = offset <= .12f && vx * vx + vy * vy < .08f * .08f;
         bool aligned = false;
         if (settled) {
-            turn_phase = TurnSlewing;
-            // Leave margin below the 30 deg/s velocity integrator gate.
-            float step = dt * (pi / 7.5f);
+            // Stop advancing if the reference already leads the aircraft.
+            // A disturbance must not pull the reference backwards.
             float remaining = wrap (leg_yaw - yaw_ref);
-            float next = yaw_ref + clamp (remaining, -step, step);
-            const float lead = 7 * pi / 180;
-            float ahead = wrap (next - in.yaw);
-            yaw_ref = wrap (in.yaw + clamp (ahead, -lead, lead));
-            aligned = fabsf (remaining) <= step && fabsf (ahead) <= 4 * pi / 180;
-        } else if (turn_phase == TurnSlewing) {
-            // Capture the hold heading only on entry. Following the
-            // measured yaw every tick would remove restoring torque.
-            yaw_ref = in.yaw;
-            turn_phase = TurnHolding;
+            float step = clamp (remaining, -dt * (pi / 7.5f), dt * (pi / 7.5f));
+            float ahead = wrap (yaw_ref + step - in.yaw);
+            if (step * ahead <= 0 || fabsf (ahead) <= 7 * pi / 180)
+                yaw_ref = wrap (yaw_ref + step);
+            aligned = remaining == step && fabsf (ahead) <= 4 * pi / 180;
         }
         stable_sec = aligned ? stable_sec + dt : 0;
         if (stable_sec < .2f) {
-            Vec3 anchor = leg_src;
-            if (!index) anchor.z = plan.cruise_z;
-            if (!control.update (in.position, anchor, in.yaw, dt, &in.velocity, 0, false, response))
+            if (!control.update (in.position, leg_src, in.yaw, dt, &in.velocity, 0, false, FastRecovery))
                 fault (BadInput);
             return;
         }
-        turn_phase = TurnDone;
+        turning = false;
         yaw_ref = leg_yaw;
         stable_sec = state_sec = 0;
     }
     // Track the same centre throughout approach, confirmation and dwell.
-    const Vec3* start = state == Takeoff ? 0 : (index == 0 ? &origin : &leg_src);
+    const Vec3* start = state == Takeoff ? 0 : &leg_src;
     if (!control.update (in.position, target, in.yaw, dt, &in.velocity, start, joining, response)) {
         fault (BadInput);
         return;

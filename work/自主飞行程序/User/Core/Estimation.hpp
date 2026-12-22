@@ -60,7 +60,7 @@ struct Navigation {
 
     void reset ();
     bool predict (const Quaternion& attitude, const Vec3& down, float dt);
-    bool flow_world (const Vec3& w, float variance, uint32_t now);
+    bool flow_world (const Vec3& w, float variance, uint32_t now, bool qualified = true);
     bool flow (const Vec3& body_vel, float yaw, float variance, uint32_t now);
     bool range (float slant, float tilt_cos, uint32_t now, float variance = RangeVar,
                 bool reacquire = false, float height_delta = 0);

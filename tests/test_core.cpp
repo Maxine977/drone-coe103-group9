@@ -185,6 +185,25 @@ static void legHeadings() {
     CHECK(m.configure(p)&&m.start(in));
     for(int i=0;i<100;++i)m.update(in,.008f);
     CHECK(m.yaw_ref>0&&m.yaw_ref<=.123f&&m.control.world_cmd.norm()<.001f);
+    for(int direction=-1;direction<=1;direction+=2) {
+        Mission turn; MissionPlan route=p;
+        route.waypoint[0].y=direction*2.f;
+        MissionInput sample=in;
+        CHECK(turn.configure(route)&&turn.start(sample));
+        sample.position.x+=.22f;
+        for(int n=0;n<80;++n)turn.update(sample,.008f);
+        CHECK(turn.yaw_ref==0 && turn.control.world_cmd.x<-.1f);
+        sample.position=in.position;
+        for(int n=0;n<100;++n){sample.yaw=turn.yaw_ref;turn.update(sample,.008f);}
+        float reference=turn.yaw_ref;
+        CHECK(direction*reference>.25f);
+        sample.yaw=reference-direction*.3f;
+        turn.update(sample,.008f);
+        CHECK(near(turn.yaw_ref,reference));
+        sample.position.y+=.17f;
+        turn.update(sample,.008f);
+        CHECK(near(turn.yaw_ref,reference));
+    }
     Mission stuck=m;
     for(int i=0;i<1500;++i)stuck.update(in,.008f);
     CHECK(stuck.state==Fault && stuck.reason==Timeout);
@@ -308,7 +327,11 @@ static void waypointRecovery() {
         p.y=0;v.y=0;
         for(int n=0;n<150;++n)
             CHECK(c.update(p,corner,pi/4,.008f,&v,0,false,FastRecovery));
-        CHECK(d*c.world_cmd.x<-.30f&&near(c.world_cmd.y,0));
+        CHECK(near(d*c.world_cmd.x,-(.184f*1.2f+.026f),.001f)&&near(c.world_cmd.y,0));
+        // At the centre, brake tangential momentum on both turn directions.
+        v=Vec3(0,d*.13f,0);
+        for(int n=0;n<200;++n)CHECK(c.update(corner,corner,d*pi/2,.008f,&v,0,false,FastRecovery));
+        CHECK(near(c.world_cmd.x,0)&&near(c.body_cmd.x,-.13f,.001f));
     }
     // Equal tangential damping in both directions at a corner.
     for(int d=-1;d<=1;d+=2) {

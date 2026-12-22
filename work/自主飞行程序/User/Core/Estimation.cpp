@@ -188,7 +188,7 @@ bool Navigation::flow (const Vec3& b, float yaw, float variance, uint32_t now) {
     return flow_world (to_world (b, yaw), variance, now);
 }
 
-bool Navigation::flow_world (const Vec3& w, float variance, uint32_t now) {
+bool Navigation::flow_world (const Vec3& w, float variance, uint32_t now, bool qualified) {
     if (!w.valid () || w.dot (w) > 9 || !finite (variance) || variance <= 0 ||
         (has_flow && now == flow_ms)) {
         ++rej_flow;
@@ -201,8 +201,10 @@ bool Navigation::flow_world (const Vec3& w, float variance, uint32_t now) {
     }
     x = nx;
     y = ny;
-    flow_ms = now;
-    has_flow = true;
+    if (qualified) {
+        flow_ms = now;
+        has_flow = true;
+    }
     return true;
 }
 

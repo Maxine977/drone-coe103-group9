@@ -157,8 +157,8 @@ static MissionInput input (uint32_t now, bool launching = false) {
 #endif
         i.valid_z = nav.valid_z (now);
     }
-    if (!launching && field_zero != 0) {
-        i.position = pivot + field_axes (i.position - pivot);
+    if (!launching) {
+        i.position = field_axes (i.position - pivot);
         i.velocity = field_axes (i.velocity);
     }
     i.yaw = FC_State.yaw;
@@ -181,7 +181,9 @@ void FC_Init (void) {
 }
 
 void FC_ResetEstimator (void) {
-    inertial_yaw = field_zero = 0;
+    inertial_yaw = field_zero = field_sin = 0;
+    field_cos = 1;
+    pivot = Vec3 ();
     pad.n = compass.n = 0;
     pressure_first = false;
     att.reset (Vec3 (0, 0, 1));
@@ -780,12 +782,19 @@ static FC_STAGE uint8_t flow_update (const FC_Optical_t& burst, const Vec3& gyro
     }
     FC_State.flow_forward = flow_vel.raw.x;
     FC_State.flow_right = flow_vel.raw.y;
-    if (!confidence.push (s, now, width)) {
+    // Use clean velocity samples during launch acquisition, while route
+    // authority still requires the full confidence window.
+    bool locked = confidence.push (s, now, width);
+    if (!locked && !(mission.state == Takeoff && !mission.acquired && !nav.has_flow && confidence.streak () >= 9)) {
         flow_res = confidence.streak () ? FC_FLOW_ACQUIRING : FC_FLOW_IMAGE;
         return 0;
     }
     float var = flow_vel.variance + geom.err_sq (FC_Parameter (24), s.dt);
-    if (nav.flow_world (flow_vel.filtered, var, now)) {
+    if (nav.flow_world (flow_vel.filtered, locked ? var : 4 * var, now, locked)) {
+        if (!locked) {
+            flow_res = FC_FLOW_ACQUIRING;
+            return 0;
+        }
         ++fused_flow;
         flow_res = FC_FLOW_FUSED;
         return 1;
@@ -992,9 +1001,11 @@ FC_STAGE uint8_t FC_StartMission (uint32_t now, uint8_t low) {
     MissionInput i = input (now, true);
     i.low_bat = low != 0;
     if (pressure_first) i.position.z = i.velocity.z = 0;
-    bool ok = mission.start (i);
+    const Vec3 launch_xy (i.position.x, i.position.y, 0);
+    i.position.x = i.position.y = 0;
+    bool ok = launch_xy.valid () && mission.start (i);
     if (ok) {
-        pivot = Vec3 (i.position.x, i.position.y, 0);
+        pivot = launch_xy;
         field_zero = pad.n && now - pad.last <= 40 &&
                      pad.sx * pad.sx + pad.sy * pad.sy > .25f * pad.n * pad.n
                    ? atan2f (pad.sy, pad.sx) : inertial_yaw;

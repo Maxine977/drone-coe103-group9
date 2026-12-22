@@ -90,6 +90,12 @@ static float approach_speed (float request, float k, float acc) {
     return 2 * request / (1 + sqrtf (1 + 2 * k * fabsf (request) / acc));
 }
 
+// Keep the same velocity damping when a waypoint changes from dwell to turn.
+static Vec3 capture_velocity (const Vec3& error, const Vec3& velocity, const PositionConfig& cfg) {
+    return limit (Vec3 (1.5f * cfg.kp * error.x - velocity.x,
+                        1.5f * cfg.kp * error.y - velocity.y, 0), cfg.speed);
+}
+
 bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, float dt,
                               const Vec3* velocity, const Vec3* leg_start, bool joining,
                               PositionResponse response) {
@@ -128,9 +134,8 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
         // pull is limited. Blend over 20 cm so the next leg stays smooth.
         float radius = planar_distance (target, p);
         if (radius < .5f) {
-            Vec3 capture = Vec3 (e.x, e.y, 0) * (1.5f * config.kp) -
-                           Vec3 (velocity->x, velocity->y, 0);
-            goal = goal + (limit (capture, config.speed) - goal) *
+            Vec3 capture = capture_velocity (e, *velocity, config);
+            goal = goal + (capture - goal) *
                               clamp ((.5f - radius) * 5, 0, 1);
         }
         if (joining) {
@@ -138,11 +143,12 @@ bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, floa
             float previous = world_cmd.dot (along);
             if (previous * e.dot (along) < 0) world_cmd = world_cmd - along * previous;
         }
+    } else if (velocity && response == FastRecovery) {
+        goal = capture_velocity (e, *velocity, config);
     } else if (velocity) {
-        // Turn, pad hold and a zero-length return have no preferred axis.
+        // Pad hold has no preferred axis.
         Vec3 request = goal * k - Vec3 (velocity->x, velocity->y, 0) * damping;
-        float brake = response == FastRecovery ? correction : k;
-        goal = limit (request, fminf (config.speed, approach_speed (request.norm (), brake, config.acc)));
+        goal = limit (request, fminf (config.speed, approach_speed (request.norm (), k, config.acc)));
     } else {
         // Touchdown keeps the original position-only law.
         float brake = sqrtf (2 * config.acc * goal.norm ());

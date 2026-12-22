@@ -472,6 +472,40 @@ static void launch_trim() {
     PID_EndLaunch(&bank);
     CHECK(bank.axis[RateRoll].Integral==-1.25f && bank.axis[RatePitch].Integral==2);
 }
+static void launch_handoff() {
+    // Start away from the estimator origin. The pad frame is fixed before
+    // any optical sample, including at zero yaw and on repeated launches.
+    FC_Init();
+    for(unsigned t=8;t<=800;t+=8){
+        CHECK(FC_BoardPredict(-.04f,0,1,t,0));
+        if(t%40==0)CHECK(FC_Range(.48f,t));
+    }
+    CHECK(FC_BoardPredict(0,0,1,808,1)); // stop on the pad at the new location
+    FC_Refresh(808);
+    CHECK(FC_State.x>.1f && FC_StartMission(808,0));
+    CHECK(FC_State.x==0 && FC_State.origin_x==0 && !FC_State.horizontal_valid);
+    for(unsigned t=816;t<=1056;t+=8){
+        CHECK(FC_BoardPredict(-.13f,0,1,t,0));
+        if(t%40==0)CHECK(FC_Range(.48f,t));
+    }
+    FC_Refresh(1056);
+    float drift=FC_State.x;
+    CHECK(drift>.038f && FC_State.vx>.30f);
+    // A matching forward flow cannot erase the already travelled distance.
+    // During acquisition it corrects a small velocity mismatch toward 0.25 m/s.
+    for(unsigned t=1064;t<=2240;t+=8){
+        CHECK(FC_BoardPredict(0,0,1,t,0));
+        if(t%40==0)CHECK(FC_Range(.48f,t));
+        FC_Flow(-2,0,100,63,128,100,.008f,0,0,0,t);
+        FC_Refresh(t);
+        CHECK(FC_State.origin_x==0 && FC_State.x>drift && fabsf(FC_State.y)<.001f);
+        if(t==1456)CHECK(!FC_State.horizontal_valid && FC_State.vx<.28f);
+        if(t>=2072)CHECK(FC_State.horizontal_valid);
+    }
+    FC_StopMission();
+    CHECK(FC_StartMission(2240,0) && FC_State.x==0 && FC_State.origin_x==0);
+}
+
 static void mission_heading() {
     // History older than three seconds must not displace the launch axis.
     // The 75 samples straddle +/-pi and end one degree past the mean.
@@ -543,6 +577,7 @@ static void default_course() {
     CHECK(plan.waypoint[3][0]==0 && plan.waypoint[3][1]==0);
 }
 int main() {
+    launch_handoff();
     flow_cadence();
     mission_heading();
     default_course();

@@ -29,7 +29,7 @@ static void update (PID_t *s, float dt, float diff_hz, float trim_gain = 0,
     pid.primed = s->Primed != 0;
 
     if (launch) {
-        pid.config.kp = .04f;
+        // Keep the normal rate feedback as the motors unload the pad.
         pid.config.ki = .6f;
         pid.config.kd = .0016f;
     } else {

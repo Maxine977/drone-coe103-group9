@@ -519,6 +519,11 @@ uint8_t FC_Land (uint32_t now, uint8_t can_steer) {
     return ok ? 1 : 0;
 }
 
+/* Only after a stationary pad window. Preserve the heading reference. */
+void FC_RestoreTilt (float ax, float ay, float az) {
+    att.reset (Vec3 (ax, ay, az), inertial_yaw);
+}
+
 void FC_SeedAttitude (float ax, float ay, float az, float yaw) {
     att.reset (Vec3 (ax, ay, az), yaw);
     pad.n = 0;

@@ -100,6 +100,7 @@ uint8_t FC_SetPlan (const FC_Plan_t *plan);
 void FC_GetPlan (FC_Plan_t *plan);
 uint8_t FC_Land (uint32_t now, uint8_t can_steer);
 void FC_SeedAttitude (float ax, float ay, float az, float yaw);
+void FC_RestoreTilt (float ax, float ay, float az);
 uint8_t FC_Attitude (float ax, float ay, float az, float gx_rad, float gy_rad, float gz_rad,
                      float dt);
 uint8_t FC_Predict (float ax, float ay, float az, float dt);

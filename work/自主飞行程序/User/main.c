@@ -122,7 +122,6 @@ static void battery_sample (float volts) {
     BatteryVoltage = volts + delta / battery_count;
 }
 
-uint8_t ModuleExist;     //激光+光流模块是否存在
 uint16_t RemoteWatchDog; // Remaining RC lease, ms
 uint16_t LaserWatchDog;  // Remaining age allowance for accepted range, ms
 
@@ -282,14 +281,13 @@ static void zero_cancel (void) {
     }
 }
 
-static uint8_t prepare_flight (uint8_t remote) {
+static uint8_t prepare_flight (void) {
     if (!FC_ProfileReady ()) {
         flight.cause = CauseProfile;
         return 7;
     }
     if (flight.phase != PhaseStopped || !neutral () ||
-        !(BatteryVoltage > FC_Parameter (14) + .05f) || !Sensors.imu_ready || !AttitudeSeeded ||
-        (!FC_State.vertical_valid && !(remote && flight.mode == MODE_STAB)))
+        !(BatteryVoltage > FC_Parameter (14) + .05f) || !Sensors.imu_ready || !AttitudeSeeded)
         return 7;
     FC_StopMission ();
     reset_controllers ();
@@ -303,21 +301,18 @@ static uint8_t begin_run (uint32_t now, uint8_t autonomous) {
     if (flight.phase != PhaseReady || !(BatteryVoltage > FC_Parameter (14) + .05f) ||
         !AttitudeSeeded || !Sensors.imu_ready || (uint32_t)(now - Sensors.imu_ms) > 20U)
         return 0;
-    uint8_t pressure = !autonomous || AutoBaro;
-    if (pressure && FC_State.baro_age_ms > 200U && (autonomous || flight.mode != MODE_STAB))
-        return 0;
-    if ((autonomous || flight.mode != MODE_STAB) && !FC_State.vertical_valid) return 0;
-    if (autonomous && (!ModuleExist || !neutral ())) return 0;
-    /* Only successful live returns below the estimator's slant minimum
-     * qualify. A missing sensor, stale fix or out-of-range high reading cannot. */
-    uint8_t blind = (Sensors.sample_seen & 2U) && now - Sensors.range_ms <= RawRangeMs &&
-                    Sensors.range_m >= 0 && Sensors.range_m < .04f &&
-                    (Sensors.range_m == 0 || Sensors.range_m + FC_Parameter (17) < .04f) &&
-                    FC_State.range_age_ms > 120U;
-    /* A laser-first start needs a live surface or a confirmed blind zone.
-     * The latter uses the same barometer as manual takeoff. */
-    if (!pressure && FC_State.range_age_ms > 120U && !blind) return 0;
-    if (blind && !pressure && FC_State.baro_age_ms > 200U) return 0;
+    /* READY may change modes. Check only the selected controller's inputs
+     * when starting. Manual height control can use either live source. */
+    uint8_t height_control = autonomous || flight.mode != MODE_STAB;
+    if (height_control && !FC_State.vertical_valid) return 0;
+    uint8_t baro = FC_State.baro_age_ms <= 200U;
+    uint8_t pressure = autonomous ? AutoBaro : baro;
+    uint8_t no_fix = height_control && FC_State.range_age_ms > 120U;
+    uint8_t blind = no_fix && (Sensors.sample_seen & 2U) &&
+                    now - Sensors.range_ms <= RawRangeMs && Sensors.range_m < .04f &&
+                    (Sensors.range_m == 0 || Sensors.range_m + FC_Parameter (17) < .04f);
+    if (autonomous && (!Sensors.range_ready || !Sensors.flow_ready || !neutral () ||
+                       (pressure ? !baro : no_fix && !blind))) return 0;
     FC_PressureMode (pressure, BaroRelM);
     if (autonomous) {
         if (!FC_StartMission (now, 0)) {
@@ -328,7 +323,9 @@ static uint8_t begin_run (uint32_t now, uint8_t autonomous) {
         MagAccepted = 0;
     }
     reset_controllers ();
-    flight_start (&flight, now, autonomous, blind, BaroRelM);
+    /* Without a fix, valid manual height comes from pressure alone. */
+    flight_start (&flight, now, autonomous, autonomous ? blind : no_fix, BaroRelM);
+    flight.baro_only = !autonomous && no_fix && !blind;
     if (blind && !pressure) FC_StartOnPad ();
     if (flight.mode != MODE_STAB) PID_BeginLaunch (&loops);
     if (autonomous && (blind || FC_State.height < .15f)) FC_SeedTakeoffClimb ();
@@ -468,9 +465,10 @@ static void consume_remote (uint32_t now) {
         release_mission (TakeoverStick);
         if (flight_protected (&flight)) return;
     }
-    if (key == 1) prepare_flight (1);
+    if (key == 1) prepare_flight ();
     if (key == 3 || key == 4) mode_key (now, key);
-    if (LV > 10 && flight.phase == PhaseReady) begin_run (now, 0);
+    /* Do not let a newly recovered sensor start a held stick later. */
+    if (LV > 10 && flight.phase == PhaseReady && !begin_run (now, 0)) stop_for (StopVertical);
     /* Persistent trims are edited and saved ONLY while stopped. */
     if (flight.phase == PhaseStopped && key >= 5 && key <= 8) {
         float *trim = key < 7 ? &PitchTrim : &RollTrim;
@@ -765,31 +763,34 @@ static ImuWin AttWin, NavWin;
  * A slow turn on the floor is indistinguishable from yaw bias: leave Z alone. */
 static IRQ_STAGE void rest_gyro (float v[6], uint32_t now) {
     static ZeroWindow win;
-    static float sum[2], bias[2];
+    static float sum[5], bias[2];
     if (!AttitudeSeeded) {
         win.count = 0;
         bias[0] = bias[1] = 0;
     }
 
-    if (flight.phase == PhaseStopped && ZeroMode != ZeroSample && ZeroMode != ZeroWrite &&
+    if (flight_run (&flight) != STATE_RUNNING && ZeroMode != ZeroSample && ZeroMode != ZeroWrite &&
         (Sensors.sample_seen & 2U) && now - Sensors.range_ms <= 100U && Sensors.range_m < .08f &&
-        fabsf (v[3]) < 1.5f * DEG_TO_RAD && fabsf (v[4]) < 1.5f * DEG_TO_RAD &&
         fabsf (v[5]) < 1.5f * DEG_TO_RAD) {
-        int16_t raw[6] = {AX, AY, AZ, GX, GY, GZ};
+        /* Test the residual against the stationary limits. Applying raw
+         * factory limits here rejected already calibrated boards. */
+        int16_t raw[6] = {AX - AXOffset, AY - AYOffset, AZ - AZOffset,
+                          GX - GXOffset, GY - GYOffset, GZ - GZOffset};
         if (!win.count) {
             memset (&win, 0, sizeof (win));
-            sum[0] = sum[1] = 0;
+            memset (sum, 0, sizeof (sum));
         }
 
-        uint8_t step = zero_push (&win, raw, now, FC_Parameter (19) ? 0 : AZOffset);
-        sum[0] += v[3];
-        sum[1] += v[4];
+        uint8_t step = zero_push (&win, raw, now, 0);
+        for (unsigned i = 0; i < 5; ++i) sum[i] += v[i];
 
         /* Slow tilting also passes the rate check. Limit the change in
          * horizontal gravity to 32/2048 g (about 0.9 degrees near level). */
         if (step == ZeroWrite && win.hi[0] - win.lo[0] <= 32 && win.hi[1] - win.lo[1] <= 32) {
-            bias[0] = sum[0] / ZeroCount;
-            bias[1] = sum[1] / ZeroCount;
+            bias[0] = sum[3] / ZeroCount;
+            bias[1] = sum[4] / ZeroCount;
+            /* Quaternion::seed uses only the direction of gravity. */
+            FC_RestoreTilt (sum[0], sum[1], sum[2]);
         }
         if (step != ZeroSample) win.count = 0;
     } else
@@ -855,7 +856,7 @@ static uint8_t Flight_ProtocolCommand (uint8_t command, uint16_t sequence) {
         return zero_begin (0, sequence);
     case FL_Arm:
         if (!RcSeen || now - LastRcMs > (uint32_t)FC_Parameter (16)) return 7;
-        return prepare_flight (0);
+        return prepare_flight ();
     case FL_StartMission:
         if (!RcSeen || now - LastRcMs > (uint32_t)FC_Parameter (16)) return 7;
         return begin_run (now, 1) ? 0 : 7;
@@ -1202,7 +1203,6 @@ static __attribute__ ((noinline)) void flight_initialize (void) {
     Serial_ChangeMode (2);
     PAA3905_Init ();
     SensorHub_Init ();
-    ModuleExist = Sensors.range_ready && Sensors.flow_ready;
     FC_Init ();
     FL_Bind (Flight_ProtocolCommand, Flight_ProtocolTelemetry);
     FL_Init ();
@@ -1270,6 +1270,13 @@ static IRQ_STAGE void baro_tick (uint32_t now) {
     if ((flight.launch_allowed || (flight.auto_launch && flight_run (&flight) == STATE_RUNNING &&
                                    FC_State.height < .15f)) &&
         BaroRelM < flight.pad_baro - .20f) return;
+    /* Recover a divergent post-stop prediction using a real sample.
+     * The reset itself never updates either sensor timestamp. */
+    if (flight_run (&flight) != STATE_RUNNING && !FC_State.vertical_valid &&
+        FC_State.range_age_ms > 120U) {
+        FC_PressureMode (0, BaroRelM);
+        FC_StartOnPad ();
+    }
     FC_Barometer (BaroRelM, now);
 }
 
@@ -1678,9 +1685,10 @@ void TIM1_UP_IRQHandler (void) {
             /* Downward bias while resting on the pad must not add thrust. */
             float climb = flight.launch_allowed && DownVel < 0 ? 0 : DownVel;
             PID_t *vertical = &loops.axis[SpeedClimb];
-            /* 1.0.18: stop boosting at the first sign of lift. */
+            /* As in the rate loop, ignore vibration before the motors
+             * are loaded. Then end the boost at one third of target. */
             if (!takeoff_power () ||
-                (vertical->Target > 0 && climb >= vertical->Target / 3) ||
+                (Throttle >= LimitedMax && vertical->Target > 0 && climb >= vertical->Target / 3) ||
                 (!flight.launch_allowed && FC_State.height >= .15f))
                 flight.spool_up = 0;
             const uint8_t boost = flight.spool_up && vertical->Target > 0;

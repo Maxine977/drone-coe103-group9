@@ -48,7 +48,7 @@ typedef struct {
     float pad_baro;
     volatile uint8_t phase, selected, mode, cause, stop;
     uint8_t launch_allowed, contact_ticks, transitions;
-    uint8_t auto_launch, takeover, spool_up;
+    uint8_t auto_launch, takeover, spool_up, baro_only;
 } FlightSupervisor;
 
 typedef struct {
@@ -92,8 +92,9 @@ static inline void flight_start (FlightSupervisor *f, uint32_t now, uint8_t auto
     f->blind_duty = 0;
     f->pad_baro = baro;
     f->mode = autonomous ? MODE_POS : f->selected;
-    f->launch_allowed = f->mode != MODE_STAB && blind;
+    f->launch_allowed = blind && f->mode != MODE_STAB;
     f->auto_launch = autonomous && blind;
+    f->baro_only = 0;
     f->spool_up = autonomous;
     enter_phase (f, now, PhaseTakeoff, CauseNone);
 }
@@ -102,16 +103,12 @@ static inline uint8_t flight_protected (const FlightSupervisor *f) {
     return f->phase == PhaseLimited || f->phase == PhaseSafeLand || f->phase == PhaseInertial;
 }
 
-/* A held stick is never permission to enter direct throttle. Only a liftoff
- * starting in a live range blind zone can use inertial velocity.
- * connected already applies the configured RC watchdog (parameter 16).
- * The initial 32 ms exclude publications from the pre-launch datum. */
+/* Only a rejected pressure step with continued raw samples permits
+ * inertial climb. A live near-field start still monitors its range link. */
 static inline uint8_t can_bridge (const FlightSupervisor *f, const FlightInput *in) {
     uint8_t request = f->auto_launch ? in->mission && !in->landing : in->lift > 10;
     return f->launch_allowed && in->connected && !in->low && request &&
-           in->baro_age <= RawBaroMs && in->range_age <= RawRangeMs &&
-           in->range >= 0 && in->range < .20f && in->height >= -.10f && in->height < .15f &&
-           in->climb > -.6f && in->climb < .8f &&
+           in->baro_age <= RawBaroMs && (f->baro_only || in->range_age <= RawRangeMs) &&
            (f->phase == PhaseInertial || in->baro < f->pad_baro - .20f);
 }
 
@@ -128,19 +125,16 @@ static inline enum StopCause flight_step (FlightSupervisor *f, const FlightInput
     }
 
     uint32_t age = now - f->started_ms;
-    /* Blind starts have no recent accepted range at arming. Never promote
-     * an expired observation, a baro-only estimate or elapsed time to a fix. */
-    if (in->range_valid || f->mode == MODE_STAB) f->launch_allowed = 0;
+    /* Leaving the near-floor envelope ends the exception. With valid
+     * height, continue the ordinary climb loop instead of latching LIMIT. */
     if (f->launch_allowed &&
-        (f->blind_duty >= BlindDutyBudget || in->range >= .20f ||
+        (in->range_valid || f->blind_duty >= BlindDutyBudget ||
+         (in->range_age <= RawRangeMs && in->range >= .20f) ||
          (age > 32 && (in->height < -.10f || in->height >= .15f ||
                        in->climb <= -.6f || in->climb >= .8f)) ||
-         (f->auto_launch && in->connected && !in->low && (in->landing || !in->mission)))) {
+         (f->baro_only && f->phase == PhaseInertial && in->vertical) ||
+         (f->auto_launch && (in->landing || !in->mission))))
         f->launch_allowed = 0;
-        enter_phase (f, now, PhaseLimited, in->low ? CauseBattery :
-                     !in->connected ? CauseRadio : CauseVertical);
-        return StopNone;
-    }
     if (f->mode != MODE_STAB && !in->vertical) {
         if (can_bridge (f, in)) {
             enter_phase (f, now, PhaseInertial, CausePressure);

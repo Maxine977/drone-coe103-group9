@@ -304,6 +304,24 @@ int main(int argc,char **argv){
     stubPress=101325.0f;advance(32,0);CHECK(BaroRelM==0);
     test_zero_reference();
     test_floor_bias();
+    /* 151328Z ALT. The stored offsets put the stationary residual at
+       -2 deg/s even though gravity remains within half a degree of level. */
+    {
+        int16_t old[6]={AXOffset,AYOffset,AZOffset,GXOffset,GYOffset,GZOffset};
+        AXOffset=46;AYOffset=135;AZOffset=-3;GXOffset=-64;GYOffset=25;GZOffset=0;
+        Sensors.ax=36;Sensors.ay=165;Sensors.az=2045;
+        Sensors.gx=-77;Sensors.gy=-7;Sensors.gz=0;
+        stubHeight=.016f;
+        FC_SeedAttitude(0,-.866f,.5f,.6f);
+        advance(2300,0);expect_stopped();
+        CHECK(fabsf(gx)<.01f&&fabsf(gy)<.01f);
+        CHECK(fabsf(Roll-.28f)<.1f&&fabsf(Pitch-.84f)<.1f&&fabsf(Yaw)>20);
+        CHECK(GYOffset==25&&GXOffset==-64&&AYOffset==135);
+        AXOffset=old[0];AYOffset=old[1];AZOffset=old[2];
+        GXOffset=old[3];GYOffset=old[4];GZOffset=old[5];
+        Sensors.ax=Sensors.ay=Sensors.gx=Sensors.gy=0;Sensors.az=2048;stubHeight=.477f;
+        FC_ResetEstimator();AttitudeSeeded=0;advance(600,0);
+    }
     test_imu_bands();
     /* Unobserved acceleration must not integrate forever on a stopped board. */
     Sensors.ax=256;Sensors.ay=-512;Sensors.az=1792;
@@ -684,7 +702,44 @@ int main(int argc,char **argv){
         CHECK(flight.phase!=PhaseLimited&&!FC_State.mission_active);
         FC_State.horizontal_valid=1;CHECK(!horizontal_control());
         stop_flight();
-        /* A missing sensor is distinct from live near-field zeros. */
+        /* 151328Z, raw tail ages absent. The prop wash step exceeded 2 m.
+           Keep the selected vertical loop until a real pressure update. */
+        rangeMissing=flowMissing=1;
+        Sensors.range_ready=Sensors.flow_ready=0;
+        Sensors.sample_seen&=(uint8_t)~6U;
+        for(unsigned pilot=MODE_ALT;pilot<=MODE_POS;pilot++){
+            FC_ResetEstimator();AttitudeSeeded=0;advance(520,1);
+            flight.selected=flight.mode=pilot;
+            ready();CHECK(Flight_ProtocolCommand(FL_StartMission,540)==7);
+            remote(50,0,0);advance(84,0);stubPress+=35;
+            remote(52,0,0);advance(100,0);
+            for(unsigned j=0;j<4;j++){remote(68,0,0);advance(100,0);}
+            CHECK(flight.phase==PhaseInertial && flight.mode==pilot && Throttle>30);
+            CHECK(!FC_State.vertical_valid && !FC_State.horizontal_valid && FC_State.range_age_ms>120);
+            stubPress=101325;remote(68,0,0);advance(150,0);
+            CHECK(FC_State.vertical_valid && !flight.launch_allowed && flight.phase!=PhaseLimited);
+            remote(0,2,0);advance(4,0);expect_stopped();
+        }
+        baroMissing=1;advance(400,1);CHECK(!FC_State.vertical_valid);
+        flight.selected=flight.mode=MODE_ALT;ready();
+        remote(50,0,0);advance(32,0);CHECK(flight_run(&flight)!=STATE_RUNNING);
+        remote(0,2,0);advance(8,0);expect_stopped();
+        flight.selected=flight.mode=MODE_STAB;
+        CHECK(Flight_ProtocolCommand(FL_Arm,541)==0);
+        remote(46,0,0);advance(80,0);CHECK(Throttle==46 && flight.mode==MODE_STAB);
+        remote(0,2,0);advance(4,0);expect_stopped();
+        Sensors.range_ready=Sensors.flow_ready=1;
+        flowMissing=baroMissing=0;
+        /* A new real pressure sample must recover the stopped estimate. */
+        advance(200,1);CHECK(FC_State.vertical_valid && FC_State.baro_age_ms<130);
+        baroMissing=rangeMissing=1;advance(300,1);CHECK(!FC_State.vertical_valid);
+        rangeMissing=0;stubHeight=.477f;advance(240,1);
+        CHECK(FC_State.vertical_valid && FC_State.baro_age_ms>200);
+        flight.selected=flight.mode=MODE_ALT;run_manual();
+        CHECK(flight.mode==MODE_ALT && flight.phase!=PhaseLimited);
+        remote(0,2,0);advance(8,0);expect_stopped();
+        baroMissing=0;
+        /* With no range, returning the stick to zero revokes inertial climb. */
         rangeMissing=1;advance(400,1);flight.selected=flight.mode=MODE_ALT;run_manual();
         stubPress+=40;advance(320,1);
         CHECK(flight.phase==PhaseLimited&&flight.mode==MODE_ALT&&Throttle<=30);

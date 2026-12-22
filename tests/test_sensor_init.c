@@ -114,14 +114,18 @@ int main(void){
     assert(!Sensors.baro_ready&&!SPA06_GetDataChecked(&p,&t)); // old calibration cannot survive failed re-init
     reset_model();range_failure=1;SensorHub_Init();assert(!Sensors.range_ready&&Sensors.range_boot==2);range_failure=0;
     reset_model();range_mode=1;SensorHub_Init();assert(!Sensors.range_ready&&Sensors.range_boot==3);range_mode=2;
-    for(unsigned f=0;f<=3;++f)for(unsigned r=0;r<=3;++r){
+    for(unsigned f=0;f<=6;++f)for(unsigned r=0;r<=4;++r){
         reset_model();flow_late=f;range_late=r;PAA3905_Init();SensorHub_Init();
-        assert(Sensors.flow_ready==(f<3)&&Sensors.range_ready==(r<3)&&Sensors.sample_seen==0);
+        assert(Sensors.flow_ready==(f<6)&&Sensors.range_ready==(r<4)&&Sensors.sample_seen==0);
         assert(Sensors.flow_boot==(f?2:0)&&Sensors.range_boot==(r?1:0));
-        assert(PAA3905_InitFault()==(f==3?2:0));
-        assert(spi_transactions==(f==3?3:spi_total+f));
-        assert(range_probes==(r==3?3:r+1)&&range_started==(r<3));
-        assert(wait_ms<=201&&Sensors.imu_ready&&Sensors.mag_ready&&Sensors.baro_ready);
+        assert(PAA3905_InitFault()==(f==6?2:0));
+        assert(spi_transactions==(f==6?6:spi_total+f));
+        assert(range_probes==(r==4?4:r+1)&&range_started==(r<4));
+        assert(wait_ms<=361&&Sensors.imu_ready&&Sensors.mag_ready&&Sensors.baro_ready);
+        if(!f&&!r)assert(wait_ms==41);
     }
+    /* Never repeat the reset/configuration after a readback error. */
+    reset_model();spi_corrupt=1;PAA3905_Init();SensorHub_Init();
+    assert(!Sensors.flow_ready&&PAA3905_InitFault()==5&&spi_transactions==spi_total);
     printf("PASS sensor startup: %u I2C and %u SPI failure sites, readbacks, calibration and timeouts\n",total,spi_total);return 0;
 }

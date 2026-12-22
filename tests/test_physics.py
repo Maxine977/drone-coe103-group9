@@ -115,8 +115,7 @@ for ms in range(1, 4801):
         if auto:
             target = .15 if disturbance == 2 else .4
             assert target-.05 < out[22] <= target+.00001 and -plant.position[2] >= .08, (ms, out)
-            # A vertical impulse ends boost for this launch. At 15 cm/s
-            # the ordinary PI must build hover thrust on its own.
+            # A vibration before motor loading must not cancel boost.
             if disturbance != 2:
                 assert ms < 2000, (ms, out)
         fixed = True
@@ -129,7 +128,7 @@ for ms in range(1, 4801):
             assert out[29] <= 90, (ms,out)
 assert lost and fixed, out
 if auto:
-    assert (0 if disturbance == 2 else 90) < peak <= 100, peak
+    assert 90 < peak <= 100, peak
 if disturbance == 2:
     assert .4 < -plant.position[2] < .65, out
 else:
@@ -159,13 +158,16 @@ class Pad(Board):
         return super().step(t, values, missing)
 
 p = Parameters()
-offset = int(sys.argv[1]) * np.array([-.004, .004, 0.])
+slow = int(sys.argv[2])
+if slow:
+    p = replace(p, inertia_kg_m2=3*np.array(p.inertia_kg_m2), motor_tau_s=(.085,)*4)
+offset = int(sys.argv[1]) * (.002 if slow else .004) * np.array([-1., 1., 0.])
 p = replace(p, rotor_positions_m=np.asarray(p.rotor_positions_m)-offset,
             imu_position_m=np.asarray(p.imu_position_m)-offset)
 plant, board, sensors = RigidBody(p), Pad(), Sensors(p, 9)
 board.configure(5, 1., width=3.5, patch={21:0})
 pwm = np.zeros(4)
-drift = 0.
+drift = speed = 0.
 for t in range(1, 3201):
     if t % 100 == 0:
         board.lib.Board_Remote(0, 0, 0, 4 if t == 700 else int(t == 800))
@@ -178,12 +180,14 @@ for t in range(1, 3201):
     pwm = out[4:8]
     if t > 1000:
         drift = max(drift, np.linalg.norm(plant.position[:2]))
+        speed = max(speed, np.linalg.norm(plant.velocity[:2]))
 assert out[37] and -plant.position[2] > .4, out
 assert drift < 1., drift
+assert speed < .6, speed
 """
-        for sign in (-1, 1):
-            with self.subTest(sign=sign):
-                subprocess.run([sys.executable, '-X', 'utf8', '-c', script, str(sign)],
+        for sign, slow in ((-1, 0), (1, 0), (-1, 1), (1, 1)):
+            with self.subTest(sign=sign, slow=slow):
+                subprocess.run([sys.executable, '-X', 'utf8', '-c', script, str(sign), str(slow)],
                                cwd=ROOT, check=True, timeout=30)
 
     def test_physical_validation_and_wrench_signs(self):

@@ -144,6 +144,19 @@ static void protections(void) {
 }
 
 int main(void) {
+    for(unsigned automatic=0;automatic<=1;++automatic){
+        for(unsigned event=0;event<4;++event){
+            FlightSupervisor f={.selected=MODE_POS};
+            FlightInput in={.connected=1,.now=360,.vertical=1,.mission=automatic,.lift=automatic?0:55};
+            flight_start(&f,0,automatic,1,0);
+            if(event==0)in.height=.16f;
+            if(event==1)in.climb=.82f;
+            if(event==2)in.range=.21f;
+            if(event==3)f.blind_duty=BlindDutyBudget;
+            CHECK(flight_step(&f,&in)==StopNone && !flight_protected(&f));
+            CHECK(!f.launch_allowed && f.mode==MODE_POS);
+        }
+    }
     blind_parity();
     protections();
     laser_handover();

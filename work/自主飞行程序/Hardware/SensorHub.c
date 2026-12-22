@@ -53,8 +53,9 @@ static uint8_t status_wait(uint8_t address,uint8_t reg,uint8_t mask,uint8_t expe
     }
     return 0;
 }
+static void range_init(void);
 void SensorHub_Init(void) {
-    uint8_t id=0;uint16_t range_id=0;
+    uint8_t id=0;
     MyI2C_Init();MyI2C2_Init();
     memset(&Sensors,0,sizeof(Sensors));
     FlowBoundaryKnown=0;FlowBoundaryMs=0;
@@ -74,13 +75,20 @@ void SensorHub_Init(void) {
     Sensors.mag_ready=SensorBus_Read(0xf8,0,&id,1)&&id==0x90 && status_wait(0xf8,0x09,0x18,0x18) &&
         SensorBus_Configure(0xf8,0x0a,0,0xfb) && SensorBus_Configure(0xf8,0x0b,0x40,0xff) &&
         SensorBus_Configure(0xf8,0x0a,1,0xfb);
-    Sensors.flow_ready=PAA3905_IsReady();
     Sensors.flow_boot=PAA3905_ProbeFault();
+    range_init();
+    /* Both tail devices may power up late. Fault 2 means no product ID
+       matched before reset. Never retry a partial configuration. */
+    if(PAA3905_InitFault()==2) PAA3905_Init();
+    Sensors.flow_ready=PAA3905_IsReady();
+}
+static void range_init(void) {
+    uint16_t range_id=0;
     /* Probe only at boot, before TIM1 starts. No sensor writes until ID matches. */
-    for(unsigned attempt=0;attempt<3;++attempt) {
+    for(unsigned attempt=0;;++attempt) {
         if(VL53L1X_GetSensorId(0x52,&range_id)==0 && range_id==0xeaccU) break;
         Sensors.range_boot=1;
-        if(attempt==2) return;
+        if(attempt==3) return;
         Delay_ms(40);
     }
     /* Long range mode requires at least 33 ms (datasheet p11); 20 ms is short-only. */

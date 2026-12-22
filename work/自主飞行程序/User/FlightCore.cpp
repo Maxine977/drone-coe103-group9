@@ -1041,24 +1041,8 @@ FC_STAGE void FC_MissionTick (uint32_t now, float dt, uint8_t low, uint8_t criti
 }
 
 const char *FC_MissionStateText (void) {
-    switch (FC_State.mission_state) {
-    case Takeoff:
-        return "TAKEOFF";
-    case Track:
-        return "TRACK";
-    case Dwell:
-        return "DWELL";
-    case Land:
-        return "LAND";
-    case Done:
-        return "DONE";
-    case Fault:
-        return "FAULT";
-    case Return:
-        return "RETURN";
-    case Hold:
-        return "HOLD";
-    default:
-        return "IDLE";
-    }
+    static const char names[][8] = {"IDLE", "TAKEOFF", "TRACK", "DWELL", "LAND",
+                                    "DONE", "FAULT", "RETURN", "HOLD"};
+    unsigned state = FC_State.mission_state;
+    return names[state <= Hold ? state : Idle];
 }

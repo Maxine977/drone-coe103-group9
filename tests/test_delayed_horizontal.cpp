@@ -94,6 +94,7 @@ int main(){
     CHECK(std::memcmp(&beforeY,&h.right_axis().current,sizeof(beforeY))==0);
     CHECK(h.observe(sample(-4,-3),320,32));CHECK(h.accepted==1);
     float sigma=.02f+.1f*.5f/5,quantum=.5f*.001f/.032f;
+    CHECK(near(h.meas_vel.x,4*quantum*.92f)&&near(h.meas_vel.y,3*quantum*.85f));
     CHECK(near(h.meas_var,sigma*sigma+quantum*quantum/6));
     // The delayed path uses climb during exposure, not at packet receipt.
     DelayedHorizontal rise;

@@ -11,7 +11,7 @@ static void flow_quality() {
     g9::FlowVelocity f;g9::FlowSample s;
     s.dx=-4;s.dy=0;s.quality=100;s.observation=0x3f;s.motion=0x80;s.shutter=100;
     s.dt=.008f;s.height=.477f;s.tilt_cos=1;s.range_age=.02f;s.gyro=g9::Vec3();
-    CHECK(f.update(s));CHECK(f.raw.x>.5f&&f.raw.x<.52f);
+    CHECK(f.update(s));CHECK(fabsf(f.raw.x-.92f*4*.477f*f.config.rad_count/.008f)<1.e-5f);
     s.motion=0;CHECK(f.update(s));CHECK(f.raw.norm()==0); // valid stationary texture
     f.gap();CHECK(!f.primed&&f.accepted==2);s.dx=4;s.motion=0x80;
     CHECK(f.update(s));CHECK(f.filtered.x==f.raw.x&&f.raw.x<0);s.dx=-4;
@@ -182,10 +182,10 @@ static void flow_frame_invariance() {
         CHECK(!!FC_Flow(-20,0,100,63,128,100,.008f,0,0,0,t)==(t>1000));
         FC_Refresh(t);
     }
-    float before=FC_State.vx;CHECK(before>.24f&&fabsf(FC_State.vy)<1.e-6f);
+    float before=FC_State.vx;CHECK(fabsf(before-.23f)<.005f&&fabsf(FC_State.vy)<1.e-6f);
     FC_SeedAttitude(0,0,1,g9::pi*.5f);CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
     CHECK(FC_Flow(0,20,100,63,128,100,.008f,0,0,0,1088));FC_Refresh(1088);
-    CHECK(FC_State.vx>=before-1.e-6f&&fabsf(FC_State.vy)<1.e-6f);
+    CHECK(FC_State.vx<before && FC_State.vx>=.25f*.85f&&fabsf(FC_State.vy)<1.e-6f);
 }
 static void flow_rotating_basis() {
     g9::FlowVelocity filter;filter.config.rad_count=.0001f;filter.config.rot_gain=0;
@@ -218,7 +218,7 @@ static void flow_model() {
     CHECK(f.convert(s,arm)&&f.raw.norm()<1.e-6f);
     float turn=f.variance;
     s.dx-=16;
-    CHECK(f.convert(s,arm)&&fabsf(f.raw.x-.2f)<1.e-6f&&fabsf(f.raw.y)<1.e-6f);
+    CHECK(f.convert(s,arm)&&fabsf(f.raw.x-.184f)<1.e-6f&&fabsf(f.raw.y)<1.e-6f);
     s.gyro.z=0;
     CHECK(f.convert(s)&&turn>f.variance+.0024f);
     s.gyro.z=4.1f;
@@ -254,7 +254,7 @@ static void flow_model() {
     float right=f.raw.y;
     s.dy=1;
     CHECK(f.convert(s,flow_arm(),view));
-    CHECK(fabsf(right-f.raw.y-quantum)<1.e-6f);
+    CHECK(fabsf(right-f.raw.y-.85f*quantum)<1.e-6f);
     CHECK(quantum>1.5f*s.height*f.config.rad_count/s.dt);
 
     for(int i=-32768;i<=32768;++i){
@@ -301,7 +301,7 @@ static void mounted_optics() {
             s.dx=(int16_t)roundf((-bx/depth-q*f.config.rot_gain)*s.dt/f.config.rad_count);
             s.dy=(int16_t)roundf((-by/depth+p*f.config.rot_gain)*s.dt/f.config.rad_count);
             CHECK(f.convert(s,flow_arm(),FlowView(d.x,d.y,up)));
-            CHECK(fabsf(f.raw.x-x)<.0006f && fabsf(f.raw.y-y)<.0006f);
+            CHECK(fabsf(f.raw.x-.92f*x)<.0006f && fabsf(f.raw.y-.85f*y)<.0006f);
         }
     }
     FlowGeometry history;

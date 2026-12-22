@@ -139,6 +139,9 @@ bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView
         gap ();
         return false;
     }
+    // Scale both body axes after tilt reconstruction and before field rotation.
+    raw.x *= .92f;
+    raw.y *= .85f;
     // Inverting the two horizontal projections has singular values 1 and
     // 1/dz. Both axes share one variance, so use the larger amplification.
     float scale = depth / dz;

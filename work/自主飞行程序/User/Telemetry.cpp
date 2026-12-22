@@ -271,6 +271,13 @@ uint8_t Telemetry_Pack (uint8_t group, const Telemetry_t *s, uint8_t b[18], uint
         put32 (b + 10, s->navigation.rejected_queue);
         put32 (b + 14, s->navigation.accepted_external);
         break;
+    case ControllerGroup:
+        *sample = s->velocity_ms;
+        b[0] = 1;
+        b[1] = s->horizontal_control_active;
+        for (unsigned i = 0; i < 8; ++i)
+            u16 (b + 2 + i * 2, s->horizontal_gains[i], i % 4 == 3 ? 100.0f : 100000.0f);
+        break;
     case OriginGroup:
         s32 (b, c.origin_x, 1000);
         s32 (b + 4, c.origin_y, 1000);

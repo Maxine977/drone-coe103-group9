@@ -10,7 +10,9 @@ void MySPI_Init(void) {
     GPIO_InitTypeDef g;SPI_InitTypeDef s;
     RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB,ENABLE);
     RCC_APB1PeriphClockCmd(RCC_APB1Periph_SPI2,ENABLE);
-    g.GPIO_Mode=GPIO_Mode_Out_PP;g.GPIO_Pin=GPIO_Pin_12;g.GPIO_Speed=GPIO_Speed_50MHz;GPIO_Init(GPIOB,&g);MySPI_W_SS(1);
+    /* Preload the latch before switching PB12 from input to output. */
+    MySPI_W_SS(1);
+    g.GPIO_Mode=GPIO_Mode_Out_PP;g.GPIO_Pin=GPIO_Pin_12;g.GPIO_Speed=GPIO_Speed_50MHz;GPIO_Init(GPIOB,&g);
     g.GPIO_Mode=GPIO_Mode_AF_PP;g.GPIO_Pin=GPIO_Pin_13|GPIO_Pin_15;GPIO_Init(GPIOB,&g);
     g.GPIO_Mode=GPIO_Mode_IPU;g.GPIO_Pin=GPIO_Pin_14;GPIO_Init(GPIOB,&g);
     SPI_StructInit(&s);s.SPI_Direction=SPI_Direction_2Lines_FullDuplex;s.SPI_Mode=SPI_Mode_Master;

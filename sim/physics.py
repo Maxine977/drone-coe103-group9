@@ -26,7 +26,8 @@ from .court import Court, CourtOptics
 ROOT=Path(__file__).resolve().parents[1]
 class Plan(C.Structure):
     _fields_=[('count',C.c_uint8),('cruise_height',C.c_float),('speed',C.c_float),
-              ('acceleration',C.c_float),('dwell',C.c_float),('fence',C.c_float),('timeout',C.c_float),('waypoint',(C.c_float*3)*16)]
+              ('acceleration',C.c_float),('dwell',C.c_float),('fence',C.c_float),('timeout',C.c_float),('waypoint',(C.c_float*3)*16),
+              ('arrival_radius',C.c_float),('arrival_speed',C.c_float)]
 
 class Board:
     def __init__(self, path=None):
@@ -45,12 +46,13 @@ class Board:
         self.lib.Board_SerialRead.argtypes=[C.POINTER(C.c_uint8)];self.lib.Board_SerialRead.restype=C.c_int
         self.wire_reply=(C.c_uint8*32)()
         self.input=(C.c_float*15)();self.output=(C.c_float*40)()
-    def configure(self,side,height,dwell=2.,patch=None,width=None):
+    def configure(self,side,height,dwell=2.,patch=None,width=None,arrival_radius=.25,arrival_speed=.12):
         width = side if width is None else width
         for id_,value in (patch or {}).items():
             if not self.lib.Board_Parameter(int(id_),float(value)):raise ValueError(f'Parameter rejected: {id_}')
         if patch and self.lib.Board_Apply()!=0:raise ValueError('Configuration Apply failed')
-        plan=Plan();plan.count=4;plan.cruise_height=height;plan.speed=.2;plan.acceleration=.3;plan.dwell=dwell;plan.fence=max(6,side+.25,width+.25);plan.timeout=300
+        plan=Plan();plan.count=4;plan.cruise_height=height;plan.speed=min(.4,(patch or {}).get(2,.4));plan.acceleration=.3;plan.dwell=dwell;plan.fence=max(6,side+.25,width+.25);plan.timeout=300
+        plan.arrival_radius=arrival_radius;plan.arrival_speed=arrival_speed
         for i,(x,y) in enumerate(((side,0),(side,width),(0,width),(0,0))):plan.waypoint[i][:]=(x,y,height)
         if not self.lib.Board_Plan(C.byref(plan)):raise ValueError('Plan rejected')
     def queue_bytes(self,data):
@@ -94,7 +96,7 @@ class Sensors:
         return out
 
 
-def run(parameters,output,*,seconds=160.,side=5.,width=None,height=.477,yaw=0.,seed=9,fault='none',fault_at=20.,patch=None,external=None,navigation_trace=False,court=None):
+def run(parameters,output,*,seconds=160.,side=5.,width=None,height=1.,yaw=0.,seed=9,fault='none',fault_at=20.,patch=None,external=None,navigation_trace=False,court=None):
     if width is None:width = 3.5 if side==5. else side
     if not .05<=width<=10:raise ValueError('Invalid Y side')
     if not 3<seconds<=600 or not .05<=side<=10 or not .12<=height<=2:raise ValueError('Scenario outside supported domain')
@@ -201,7 +203,7 @@ def court_metrics(trace):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--model',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
-    p.add_argument('--seconds',type=float,default=160);p.add_argument('--side',type=float,default=5);p.add_argument('--height',type=float,default=.477)
+    p.add_argument('--seconds',type=float,default=160);p.add_argument('--side',type=float,default=5);p.add_argument('--height',type=float,default=1.)
     p.add_argument('--yaw-deg',type=float,default=0);p.add_argument('--seed',type=int,default=9)
     p.add_argument('--width',type=float,help='Y side in metres (3.5 for the 5 m course, otherwise same as X)')
     p.add_argument('--fault',default='none',choices=('none','flow','range','barometer','vertical','imu','rc','battery','manual','motor'));p.add_argument('--fault-at',type=float,default=20)

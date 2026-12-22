@@ -33,28 +33,28 @@ void Mission::update(float px, float py, float pz, float speed, float dt) {
         }
         break;
 
-    case MissionState::TRACK: {         // 飞向当前节点
+    case MissionState::TRACK:
+    case MissionState::DWELL: {
         tx = wpX(wpIndex); ty = wpY(wpIndex); tz = cruiseHeight;
         float dx = tx - px, dy = ty - py;
         float dist = std::sqrt(dx * dx + dy * dy);
-        bool arrived = dist <= epsP && std::fabs(pz - cruiseHeight) <= epsH && speed <= epsV;
-        if (arrived) confirmTimer += dt; else confirmTimer = 0;   // 必须连续满足
-        if (confirmTimer >= confirmTime) {
-            state = MissionState::DWELL;
-            timer = 0;
+        bool arrived = dist <= epsP && std::fabs(pz - cruiseHeight) <= epsH && speed < epsV;
+        if (state == MissionState::TRACK) {
+            confirmTimer = arrived ? confirmTimer + dt : 0;
+            if (confirmTimer >= confirmTime) {
+                state = MissionState::DWELL;
+                timer = 0;
+            }
+            break;
         }
-        break;
-    }
-
-    case MissionState::DWELL:           // 在节点上停留
-        tx = wpX(wpIndex); ty = wpY(wpIndex); tz = cruiseHeight;
-        timer += dt;
+        timer = arrived ? timer + dt : 0;
         if (timer >= dwellTime) {
             wpIndex++;
             confirmTimer = 0;
             state = (wpIndex >= kWpCount) ? MissionState::LAND : MissionState::TRACK;
         }
         break;
+    }
 
     case MissionState::LAND:            // 在起点上方下降
         tx = 0; ty = 0; tz = 0;

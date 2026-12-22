@@ -30,6 +30,24 @@ def evidence(rows):
             for name in ('takeoff','hover','landing','motor_stop','return')}
 
 class AssessmentTests(unittest.TestCase):
+    def test_path_rms_and_waypoint_tolerance(self):
+        example=Path(__file__).resolve().parents[1]/'examples/assessment-conditions.json'
+        for defaults in (Conditions(),Conditions.from_dict(json.loads(example.read_text(encoding='utf-8')))):
+            c=replace(defaults,nodes=((.5,0,.477),(0,0,.477)))
+            rows=ideal(c)
+            for r in rows:
+                if r['state']=='TRACK':r['y']=.10
+                if r['state']=='DWELL':r['y']=.25
+            result=evaluate(rows,c)
+            self.assertAlmostEqual(result['precision_score'],10)
+            self.assertAlmostEqual(result['e_xy'],.25)
+            for r in rows:
+                if r['state']=='TRACK':r['y']=.20
+            self.assertAlmostEqual(evaluate(rows,c)['precision_score'],6+4*2/3)
+            for r in rows:
+                if r['state']=='DWELL':r['y']=.251
+            self.assertEqual(evaluate(rows,c)['c_n'],0)
+
     def test_revised_twenty_point_polygon_and_batch(self):
         rows=ideal();results=[evaluate(rows,CONDITIONS,formal=True,reference=reference(str(i)),evidence=evidence(rows)) for i in range(3)]
         self.assertAlmostEqual(results[0]['precision_score'],10)

@@ -1,19 +1,28 @@
 #include "Mission.hpp"
 
 namespace g9 {
-MissionPlan::MissionPlan () : count (4), cruise_z (.477f), dwell_sec (2), fence (6), timeout (240) {
+MissionPlan::MissionPlan ()
+    : count (4), cruise_z (1.f), dwell_sec (2), fence (6), timeout (240),
+      arrival_radius (.25f), arrival_speed (.12f) {
     waypoint[0] = Vec3 (5, 0, cruise_z);
     waypoint[1] = Vec3 (5, 3.5f, cruise_z);
     waypoint[2] = Vec3 (0, 3.5f, cruise_z);
     waypoint[3] = Vec3 (0, 0, cruise_z);
 }
 
-bool MissionPlan::valid () const {
+bool MissionPlan::valid_header () const {
     if (count == 0 || count > Capacity || !limits.valid () || !finite (cruise_z) ||
         cruise_z < .15f || cruise_z > 2 || !finite (dwell_sec) || dwell_sec < .5f ||
         dwell_sec > 10 || !finite (fence) || fence < .5f || fence > 10 || !finite (timeout) ||
-        timeout < 10 || timeout > 900)
+        timeout < 10 || timeout > 900 || !finite (arrival_radius) ||
+        arrival_radius < .01f || arrival_radius > 1 || !finite (arrival_speed) ||
+        arrival_speed < .01f || arrival_speed > MissionMaxSpeed)
         return false;
+    return true;
+}
+
+bool MissionPlan::valid () const {
+    if (!valid_header ()) return false;
     Vec3 prev;
     float length = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -32,12 +41,16 @@ bool MissionPlan::valid () const {
 
 void Mission::reset () {
     state = Idle;
+    suspended = Idle;
+    suspended_sec = 0;
     reason = NoFault;
     origin = target = leg_src = Vec3 ();
     control.reset ();
     yaw_ref = total_sec = state_sec = stable_sec = 0;
     index = completed = 0;
     stop_mot = false;
+    hold_touchdown = true;
+    acquired = false;
 }
 
 bool Mission::configure (const MissionPlan& p) {
@@ -49,7 +62,7 @@ bool Mission::configure (const MissionPlan& p) {
 
 bool Mission::start (const MissionInput& in) {
     if (active () || !plan.valid () || !in.position.valid () || !in.velocity.valid () ||
-        !finite (in.yaw) || (!in.valid_xy && !(in.ground_start && in.position.z < .12f)) ||
+        !finite (in.yaw) || (!in.valid_xy && !in.ground_start) ||
         !in.valid_z || in.low_bat || in.crit_bat || in.estop || in.manual)
         return false;
     reset ();
@@ -67,11 +80,12 @@ void Mission::stop (FaultReason why) {
     reason = why;
 }
 
-bool Mission::land (const MissionInput& in) {
+bool Mission::land (const MissionInput& in, bool can_steer) {
     if (!in.valid_z || !in.position.valid () || !in.velocity.valid () || !finite (in.yaw))
         return false;
     reset ();
     origin = target = leg_src = in.position;
+    hold_touchdown = can_steer && in.valid_xy;
     yaw_ref = in.yaw;
     control.config = plan.limits;
     enter (Land);
@@ -90,19 +104,19 @@ void Mission::fault (FaultReason why) {
 }
 
 bool Mission::arrived (const MissionInput& in) const {
-    Vec3 e = target - in.position;
-    return Vec3 (e.x, e.y, 0).norm () <= .15f && fabsf (e.z) <= .1f &&
-           Vec3 (in.velocity.x, in.velocity.y, 0).norm () <= .05f && fabsf (in.velocity.z) <= .08f;
+    return planar_distance (in.position, target) <= plan.arrival_radius &&
+           Vec3 (in.velocity.x, in.velocity.y, 0).norm () < plan.arrival_speed &&
+           fabsf (target.z - in.position.z) <= .1f && fabsf (in.velocity.z) <= .08f;
 }
 
 bool Mission::in_path (const Vec3& p) const {
     Vec3 d = Vec3 (target.x - leg_src.x, target.y - leg_src.y, 0);
     float length = d.norm ();
-    if (length < .05f) return planar_distance (p, target) <= .4f;
+    if (length < .001f) return false; // co-located return uses the endpoint circle
     float rx = p.x - leg_src.x, ry = p.y - leg_src.y;
     float along = (rx * d.x + ry * d.y) / length;
     float cross = fabsf (rx * d.y - ry * d.x) / length;
-    return along >= -.2f && along <= length + .25f && cross <= .5f;
+    return along >= 0 && along <= length && cross <= .5f;
 }
 
 void Mission::descend (const MissionInput& in, float dt) {
@@ -111,13 +125,17 @@ void Mission::descend (const MissionInput& in, float dt) {
         control.reset ();
     } else {
         target.z = 0;
-        if (in.valid_xy)
+        // Brake in place on abort. An XY correction after a late flow fix
+        // must not drive the vehicle back to a stale touchdown point.
+        if (hold_touchdown && reason == NoFault && in.position.z >= .15f)
             control.update (in.position, target, in.yaw, dt);
         else
             control.reset ();
         vz = in.position.z > .15f ? -plan.limits.descent : -.08f;
     }
-    control.world_cmd.z = control.body_cmd.z = vz;
+    control.world_cmd.z = vz;
+    control.world_cmd = limit (control.world_cmd, MissionMaxSpeed);
+    control.body_cmd = to_body (control.world_cmd, in.yaw);
 
     // Require half a second of continuous contact before stopping.
     bool down = !in.clearance_above_floor && in.position.z <= .06f && fabsf (in.velocity.z) < .08f;
@@ -141,7 +159,22 @@ void Mission::next_leg () {
     enter (Track);
 }
 
-void Mission::update (const MissionInput& in, float dt) {
+void Mission::lose_horizontal (bool ground_start) {
+    // Ground takeoff has no active leg. Keep Z continuous while waiting for a fix.
+    if (state == Takeoff && ground_start) {
+        stable_sec = 0;
+        control.world_cmd.x = control.world_cmd.y = control.body_cmd.x = control.body_cmd.y = 0;
+        return;
+    }
+    if (state == Hold) return;
+    suspended = state;
+    suspended_sec = state_sec;
+    reason = HorizontalLost;
+    enter (Hold);
+    control.reset ();
+}
+
+void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     if (!active ()) {
         control.reset ();
         return;
@@ -173,14 +206,13 @@ void Mission::update (const MissionInput& in, float dt) {
     if (state != Fault && total_sec > plan.timeout) fault (Timeout);
     if (in.crit_bat && state != Fault) fault (LowBattery);
 
-    bool grace = state == Takeoff && in.ground_start && in.position.z < .12f && state_sec < 3;
-    if (!in.valid_xy && !grace && state != Fault && state != Land && state != Hold) {
-        reason = HorizontalLost;
-        enter (Hold);
-        control.reset ();
-    }
+    const bool pad_feedback = state == Takeoff && in.ground_start && !acquired && can_steer;
+    can_steer = can_steer && in.valid_xy;
+    if (can_steer) acquired = true;
+    if (!can_steer && !pad_feedback && state != Fault && state != Land && state != Hold)
+        lose_horizontal (in.ground_start);
     // A straight shortcut to the launch point may cross occupied space.
-    if (in.low_bat && state != Land && state != Fault && state != Hold) {
+    if (in.low_bat && state != Land && state != Fault) {
         reason = LowBattery;
         target = in.position;
         control.reset ();
@@ -188,46 +220,60 @@ void Mission::update (const MissionInput& in, float dt) {
     }
 
     if (state == Fault || state == Land) {
+        if (!can_steer) hold_touchdown = false;
         descend (in, dt);
         return;
     }
     if (state == Hold) {
-        // Loss latches mission suspension. Reacquisition never resumes an old leg.
         control.reset ();
-        if (state_sec >= .3f) {
-            target = Vec3 (in.position.x, in.position.y, 0);
-            enter (Land);
+        if (!can_steer || (suspended != Track && suspended != Dwell && suspended != Return)) {
+            // Discount only the current uninterrupted run of usable
+            // exposures. A gap clears the credit, which saturates at lock.
+            float recovering = in.valid_xy ? 0 : in.flow_streak * .008f;
+            if (state_sec >= .3f + recovering) {
+                target = Vec3 (in.position.x, in.position.y, 0);
+                enter (Land);
+            }
+            return;
         }
-        return;
+        // Count the interruption against the leg timeout, never against dwell.
+        state = suspended;
+        state_sec += suspended_sec;
+        reason = NoFault;
     }
 
-    if ((state == Takeoff || state == Track || state == Return) && !in_path (in.position)) {
-        fault (Envelope);
-        return;
+    // Check the entry corridor from the actual join point, but guide along
+    // the planned line from the launch datum even after takeoff drift.
+    bool joining = false;
+    if (state == Takeoff) {
+        if (state_sec > 30) return fault (Timeout);
+        if (can_steer && fabsf (target.z - in.position.z) <= .1f) {
+            leg_src = in.position;
+            joining = true;
+            next_leg ();
+        }
     }
-    if (state == Dwell &&
-        planar_distance (in.position, target) > .4f) {
-        fault (Envelope);
-        return;
-    }
-    if (!control.update (in.position, target, in.yaw, dt)) {
+    // Use the same recovery circle on entry, during dwell and on exit.
+    // Tightening arrival confirmation must not cut a hole at a corner.
+    const float recovery = fmaxf (.5f, plan.arrival_radius);
+    if (state != Takeoff && planar_distance (in.position, target) > recovery &&
+        (state == Dwell || (planar_distance (in.position, leg_src) > recovery &&
+                            !in_path (in.position))))
+        return fault (Envelope);
+    // Track the same centre throughout approach, confirmation and dwell.
+    const Vec3* start = state == Takeoff ? 0 : (index == 0 ? &origin : &leg_src);
+    if (!control.update (in.position, target, in.yaw, dt, &in.velocity, start, joining)) {
         fault (BadInput);
         return;
     }
-    if (grace) {
+    if (!can_steer && !pad_feedback) {
         control.world_cmd.x = control.world_cmd.y = control.body_cmd.x = control.body_cmd.y = 0;
     }
 
+    if (state == Takeoff) return;
     // Each transition clears the timer. Leaving tolerance restarts the dwell.
-    stable_sec = in.valid_xy && arrived (in) ? stable_sec + dt : 0;
+    stable_sec = can_steer && arrived (in) ? stable_sec + dt : 0;
     switch (state) {
-    case Takeoff:
-        if (state_sec > 30) return fault (Timeout);
-        if (!in.valid_xy || stable_sec < 2.f) return;
-        leg_src = Vec3 (origin.x, origin.y, plan.cruise_z);
-        next_leg ();
-        break;
-
     case Track:
     case Return: {
         float len = planar_distance (target, leg_src);

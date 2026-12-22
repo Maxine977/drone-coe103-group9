@@ -137,6 +137,7 @@ static uint8_t hub_i2c_read(void){
 #define SPA06_InitChecked(...) 0
 #define SPA06_GetDataChecked(...) 0
 #define PAA3905_IsReady(...) 0
+#define PAA3905_ProbeFault(...) 0
 #define MySPI_Start sensor_spi_start
 #define MySPI_SwapByte sensor_spi_swap
 #define MySPI_Stop sensor_spi_stop

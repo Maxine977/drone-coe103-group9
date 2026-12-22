@@ -30,6 +30,15 @@ static int operation(unsigned which){
 }
 int main(void){
     unsigned checked=0;
+    reset_model();
+    memory[0x89]=9;
+    memory[0x92]=1;
+    memory[0x93]=5;
+    memory[0x97]=78;
+    VL53L1X_Result_t r;
+    assert(VL53L1X_GetResult(0x52,&r)==0 && r.SigmaQ2==261 && r.Distance==78 && !r.Status);
+    fail_at=calls+1;
+    assert(VL53L1X_GetResult(0x52,&r)!=0);
     for(unsigned which=0;which<4;++which){
         reset_model();if(which)assert(VL53L1X_SensorInit(0x52)==0);calls=0;
         assert(operation(which)==0);unsigned total=calls;

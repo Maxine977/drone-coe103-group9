@@ -26,6 +26,8 @@ public:
     // for external samples up to that age; only strictly older flow ends commit.
     bool configure (const FlowConfig& flow, uint16_t img_lag_ms, float world_acc_lim,
                     uint16_t pos_lag_ms = 0);
+    void require_confidence (bool enabled);
+    void flow_gap ();
     bool predict (uint32_t now, float ax, float ay, float height, float yaw, float tilt,
                   uint32_t range_ms, bool seen_range, bool hold = false,
                   const FlowView& view = FlowView ());
@@ -35,13 +37,17 @@ public:
 
     bool valid () const { return configured && x.valid && y.valid; }
 
-    void invalidate () { x.valid = y.valid = false; }
+    void invalidate () {
+        x.valid = y.valid = false;
+        flow_gap ();
+    }
 
     const DelayedAxis& fwd_axis () const { return x; }
 
     const DelayedAxis& right_axis () const { return y; }
 
     unsigned pend_flow () const { return flow_cnt; }
+    uint8_t flow_streak () const { return confidence.streak (); }
 
     bool has_flow () const { return fused; }
 
@@ -63,15 +69,17 @@ private:
     DelayedAxis x, y;
     FlowGeometry geometry;
     FlowVelocity conv;
-    bool configured;
-    uint16_t img_lag;
+    // Both delays are bounded to 200 ms. Keep the native capture record size.
+    bool configured, gated;
+    uint8_t img_lag, pos_lag;
     float acc_lim;
     Optical queue[FlowQueueCapacity];
-    uint32_t last_end, fuse_read, fuse_end;
-    uint16_t pos_lag;
+    FlowConfidence confidence;
+    uint32_t fuse_read, fuse_end;
     uint8_t flow_head, flow_cnt;
     bool has_push, fused;
-    bool convert (const FlowSample& optical, uint32_t time, uint16_t span, float gate,
+    void discard_pending ();
+    bool convert (FlowSample& optical, uint32_t time, uint16_t span, float gate,
                   Optical& result);
     bool fuse (const Optical& optical);
     bool proc_one ();

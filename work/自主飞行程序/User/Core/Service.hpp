@@ -53,7 +53,7 @@ public:
 
     bool ext_busy () const { return ext_wait; }
 
-    static void pack_head (const MissionPlan& plan, uint8_t out[14]);
+    static uint8_t pack_head (const MissionPlan& plan, uint8_t out[15]);
     static void pack_point (const MissionPlan& plan, uint8_t i, uint8_t out[11]);
     static uint16_t plan_crc (const MissionPlan& plan);
 

@@ -11,20 +11,26 @@ def quantize(value: float, scale: int) -> int:
 
 @dataclass(frozen=True)
 class Mission:
-    waypoints: tuple[tuple[float,float,float], ...] = ((5,0,.477),(5,3.5,.477),(0,3.5,.477),(0,0,.477))
-    cruise_height: float = .477
-    speed: float = .2
+    waypoints: tuple[tuple[float,float,float], ...] = ((5,0,1),(5,3.5,1),(0,3.5,1),(0,0,1))
+    cruise_height: float = 1.
+    speed: float = .4
     acceleration: float = .3
     dwell: float = 2
     fence: float = 6
     timeout: float = 240
+    arrival_radius: float = .25
+    arrival_speed: float = .12
 
     def validate(self):
         if not 1 <= len(self.waypoints) <= 16: raise ValueError('Mission requires 1..16 waypoints')
-        bounds = ((self.cruise_height,.15,2),(self.speed,.02,.5),(self.acceleration,.05,1),
-                  (self.dwell,.5,10),(self.fence,.5,10),(self.timeout,10,900))
+        bounds = ((self.cruise_height,.15,2),(self.speed,.02,.4),(self.acceleration,.05,1),
+                  (self.dwell,.5,10),(self.fence,.5,10),(self.timeout,10,900),
+                  (self.arrival_radius,.01,1),(self.arrival_speed,.01,.4))
         if any(not math.isfinite(v) or not lo <= v <= hi for v,lo,hi in bounds):
             raise ValueError('Mission header outside firmware limits')
+        for v in (self.arrival_radius, self.arrival_speed):
+            if not math.isclose(v * 100, round(v * 100), abs_tol=1e-8):
+                raise ValueError('Arrival limits require whole cm and cm/s')
         previous, length = (0,0), 0
         for point in self.waypoints:
             if len(point)!=3 or not all(math.isfinite(v) for v in point): raise ValueError('Invalid waypoint')
@@ -39,8 +45,14 @@ class Mission:
 
     def header(self) -> bytes:
         self.validate()
-        return struct.pack('<BB6H',len(self.waypoints),0,quantize(self.cruise_height,1000),quantize(self.speed,1000),
-                           quantize(self.acceleration,1000),quantize(self.dwell,1000),quantize(self.fence,100),quantize(self.timeout,1))
+        radius, speed = quantize(self.arrival_radius,100), quantize(self.arrival_speed,100)
+        # The original 14-byte wire format always represents 40 cm and 10 cm/s.
+        extended = (radius,speed) != (40,10)
+        header = struct.pack('<BB6H',len(self.waypoints),radius if extended else 0,
+                             quantize(self.cruise_height,1000),quantize(self.speed,1000),
+                             quantize(self.acceleration,1000),quantize(self.dwell,1000),
+                             quantize(self.fence,100),quantize(self.timeout,1))
+        return header + bytes([speed]) if extended else header
 
     def point(self, index: int) -> bytes:
         return struct.pack('<Biih',index,*(quantize(v,1000) for v in self.waypoints[index]))
@@ -59,12 +71,19 @@ class Mission:
 
     @classmethod
     def from_wire(cls, header, points):
-        count,flags,h,s,a,d,f,t = struct.unpack('<BB6H',header)
-        if flags or count != len(points): raise ValueError('Bad mission header/count')
+        if len(header) not in (14,15): raise ValueError('Bad mission header size')
+        count,radius,h,s,a,d,f,t = struct.unpack_from('<BB6H',header)
+        if count != len(points): raise ValueError('Bad mission count')
+        if len(header)==14:
+            if radius: raise ValueError('Reserved mission byte must be zero')
+            radius, speed = 40, 10
+        else:
+            speed = header[14]
+            if (radius,speed)==(40,10): raise ValueError('Noncanonical mission header')
         waypoints = []
         for n, p in enumerate(points):
             index,x,y,z = struct.unpack('<Biih',p)
             if index != n: raise ValueError('Out-of-order mission readback')
             waypoints.append((x/1000,y/1000,z/1000))
-        m = cls(tuple(waypoints),h/1000,s/1000,a/1000,d/1000,f/100,t)
+        m = cls(tuple(waypoints),h/1000,s/1000,a/1000,d/1000,f/100,t,radius/100,speed/100)
         m.validate(); return m

@@ -126,7 +126,8 @@ assert not b.read_bytes()
     def test_external_commit_duplicates_conflicts_age_and_recovery(self):
         self.run_board("""
 assert exchange(Frame(REQUEST,HELLO,1,now,42)).payload[0]==0
-advance(300);assert poll(51)['horizontal_valid']==1
+advance(300);assert poll(51)['horizontal_valid']==0
+advance(1100);assert poll(51)['horizontal_valid']==1
 q=external(1,now-40);assert exchange(q).payload[0]==0
 assert poll(51)['accepted_external']==1
 assert exchange(external(2,now-40,y=2000)).payload[0]==7

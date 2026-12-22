@@ -86,13 +86,41 @@ float DownAcc, DownVel, DownPos; //向下的加速度，向下的速度，向下
 float DownAccCor;                //向下加速度的校正量
 
 static ControlBank loops;
+static float PilotRoll, PilotPitch;
+static float pilot_shape[2][2];
+static struct {
+    float x, y;
+    uint8_t active;
+} position_hold;
+static struct {
+    float x, y, remaining, roll, pitch;
+} coast;
+enum { FlowLockTicks = 5 };
+static uint8_t good_flow_ticks;
 static int16_t motors[4];
 int16_t Throttle;          //油门，范围：0~100
 int8_t LH, LV, RH, RV;     //摇杆值，范围：-100~100
 float RollTrim, PitchTrim; //角度微调，当四轴悬停偏飞时可以用遥控器适当调整此值
 
 /*其他数据*/
-float BatteryVoltage; //电池电压
+volatile float BatteryVoltage; //电池电压
+
+/* Factory V1.0 uses the last ten ADC readings. Only count actual
+ * samples during startup. Publish one complete mean to TIM1. */
+enum { BatterySamples = 10 };
+static float battery_window[BatterySamples];
+static uint8_t battery_count, battery_next;
+
+static void battery_sample (float volts) {
+    if (!(volts > 0 && volts < 6)) return;
+    battery_window[battery_next] = volts;
+    if (++battery_next == BatterySamples) battery_next = 0;
+    if (battery_count < BatterySamples) ++battery_count;
+    /* Average deviations so constant readings at the threshold stay exact. */
+    float delta = 0;
+    for (unsigned i = 0; i < battery_count; ++i) delta += battery_window[i] - volts;
+    BatteryVoltage = volts + delta / battery_count;
+}
 
 uint8_t ModuleExist;     //激光+光流模块是否存在
 uint16_t RemoteWatchDog; // Remaining RC lease, ms
@@ -187,7 +215,12 @@ static void motors_off (void) {
 }
 
 static void reset_controllers (void) {
+    memset (&coast, 0, sizeof (coast));
+    position_hold.active = 0;
     PID_ResetBank (&loops, Yaw);
+    PilotRoll = PilotPitch = 0;
+    memset (pilot_shape, 0, sizeof (pilot_shape));
+    good_flow_ticks = 0;
     HoldHeight = 0;
 }
 
@@ -275,50 +308,93 @@ static uint8_t begin_run (uint32_t now, uint8_t autonomous) {
         return 0;
     if ((autonomous || flight.mode != MODE_STAB) && !FC_State.vertical_valid) return 0;
     if (autonomous && (!ModuleExist || !neutral ())) return 0;
+    /* Only successful live returns below the estimator's slant minimum
+     * qualify. A missing sensor, stale fix or out-of-range high reading cannot. */
+    uint8_t blind = (Sensors.sample_seen & 2U) && now - Sensors.range_ms <= RawRangeMs &&
+                    Sensors.range_m >= 0 && Sensors.range_m < .04f &&
+                    (Sensors.range_m == 0 || Sensors.range_m + FC_Parameter (17) < .04f) &&
+                    FC_State.range_age_ms > 120U;
+    /* A laser-first start needs a live surface or a confirmed blind zone.
+     * The latter uses the same barometer as manual takeoff. */
+    if (!pressure && FC_State.range_age_ms > 120U && !blind) return 0;
+    if (blind && !pressure && FC_State.baro_age_ms > 200U) return 0;
     FC_PressureMode (pressure, BaroRelM);
     if (autonomous) {
         if (!FC_StartMission (now, 0)) {
             FC_PressureMode (0, 0);
             return 0;
         }
+        Yaw = FC_State.yaw * RAD_TO_DEG;
+        MagAccepted = 0;
     }
     reset_controllers ();
-    uint8_t blind =
-        (Sensors.sample_seen & 2U) && now - Sensors.range_ms <= RawRangeMs && Sensors.range_m == 0;
     flight_start (&flight, now, autonomous, blind, BaroRelM);
+    if (blind && !pressure) FC_StartOnPad ();
+    if (flight.mode != MODE_STAB) PID_BeginLaunch (&loops);
+    if (autonomous && (blind || FC_State.height < .15f)) FC_SeedTakeoffClimb ();
     return 1;
 }
 
 /* Return control to the pilot at the current altitude and heading. Do not
  * transfer a waypoint velocity integral or switch to direct throttle. */
-static void release_mission (void) {
-    if (!FC_State.mission_active) return;
-    FC_StopMission ();
-    HoldHeight = 0;
-    loops.axis[AngleYaw].Target = Yaw;
+enum { TakeoverKey = 1, TakeoverStick, TakeoverStation };
+static void reset_horizontal (void) {
+    memset (&coast, 0, sizeof (coast));
+    position_hold.active = 0;
+    good_flow_ticks = 0;
     PID_Init (&loops.axis[SpeedForward]);
     PID_Init (&loops.axis[SpeedRight]);
     loops.axis[AngleRoll].Target = loops.axis[AnglePitch].Target = 0;
+}
+
+static void release_mission (uint8_t source) {
+    if (!FC_State.mission_active) return;
+    flight.takeover = source;
+    FL_FlightChanged ();
+    if (flight.auto_launch && flight.launch_allowed) {
+        /* Do not capture a false below-floor hold or continue a blind
+         * climb on a cancelled mission. Require READY again on the pad. */
+        if (Throttle <= LimitedMax && Sensors.range_m < .04f &&
+            FlightMillis - Sensors.range_ms <= RawRangeMs && fabsf (FC_State.climb) < .1f) {
+            stop_for (StopMission);
+            FC_StopMission ();
+            return;
+        }
+        flight.launch_allowed = 0;
+        enter_phase (&flight, FlightMillis, PhaseLimited, CauseVertical);
+    }
+    FC_StopMission ();
+    reset_horizontal ();
+    HoldHeight = 0;
+    loops.axis[AngleYaw].Target = Yaw;
     flight.mode = flight.selected == MODE_ALT ? MODE_ALT : MODE_POS;
 }
 
 static void mode_key (uint32_t now, uint8_t key) {
     uint8_t mode = flight.mode;
     if (key == 3) {
-        release_mission ();
+        release_mission (TakeoverKey);
+        if (flight_protected (&flight)) return;
+        if (mode == MODE_ALT && flight.selected == MODE_POS) {
+            // Confirm the fallback without attempting airborne STAB.
+            flight.selected = MODE_ALT;
+            flight.cause = CauseNone;
+            reset_horizontal ();
+            return;
+        }
         if (mode > MODE_STAB) --mode;
     } else if (mode == MODE_POS) {
         /* K4 toggles the mission only. Do not reapply the pre-cancel POS mode. */
         if (neutral ()) {
             if (FC_State.mission_active)
-                release_mission ();
+                release_mission (TakeoverKey);
             else if (flight.phase == PhaseReady)
                 begin_run (now, 1);
         }
         return;
     } else if (mode == MODE_STAB)
         mode = MODE_ALT;
-    else if (ModuleExist)
+    else
         mode = MODE_POS;
     if (mode == flight.mode) return;
     /* Even a neutral climb stick would cut thrust in STAB.
@@ -327,6 +403,7 @@ static void mode_key (uint32_t now, uint8_t key) {
         if (flight_run (&flight) == STATE_RUNNING) return;
         reset_controllers ();
     }
+    reset_horizontal ();
     flight.selected = flight.mode = mode;
     flight.cause = CauseNone;
 }
@@ -385,8 +462,12 @@ static void consume_remote (uint32_t now) {
         return;
     }
     /* Keep STOP available. A held stick cannot override a vertical fault. */
-    if (flight_protected (&flight)) return;
-    if (abs (LH) > 15 || abs (LV) > 15 || abs (RH) > 15 || abs (RV) > 15) release_mission ();
+    if (flight_protected (&flight) && !(flight.phase == PhaseInertial && FC_State.mission_active))
+        return;
+    if (abs (LH) > 15 || abs (LV) > 15 || abs (RH) > 15 || abs (RV) > 15) {
+        release_mission (TakeoverStick);
+        if (flight_protected (&flight)) return;
+    }
     if (key == 1) prepare_flight (1);
     if (key == 3 || key == 4) mode_key (now, key);
     if (LV > 10 && flight.phase == PhaseReady) begin_run (now, 0);
@@ -398,16 +479,110 @@ static void consume_remote (uint32_t now) {
     }
 }
 
+/* Acquire on five clean navigation samples. A single missed frame freezes
+ * adaptation immediately but need not repeatedly switch the brake off/on. */
+static uint8_t flow_locked (void) {
+    return good_flow_ticks >= FlowLockTicks ||
+           (loops.axis[SpeedRight].Primed && FC_State.flow_age_ms <= 48U &&
+            !(Sensors.motion & 1U));
+}
+
 static uint8_t horizontal_control (void) {
     if (flight_protected (&flight) || !FC_State.horizontal_valid || !FC_State.vertical_valid)
         return 0;
-    /* A zero speed demand can still command full tilt through the velocity PID. */
-    if (FC_State.mission_active) {
-        if (FC_State.mission_state == FC_FAULT || FC_State.mission_state == FC_HOLD) return 0;
-        if (FC_State.mission_state != FC_TAKEOFF) return 1;
-        if (!(FC_State.height >= .15f)) return 0;
+    if (FC_State.range_age_ms > 100U) return 0;
+    if (FC_State.mission_active && FC_State.mission_state == FC_FAULT) return 0;
+    if (Sensors.range_m >= .15f && (!FC_State.mission_active ||
+        FC_State.mission_state == FC_TAKEOFF || FC_State.height >= .15f))
+        return 1;
+    // In the last centimetres before normal engagement, brake only with a
+    // recent continuous track and agreement between both height sources.
+    return FC_State.mission_active && FC_State.mission_state == FC_TAKEOFF &&
+           flow_locked () && Sensors.range_m >= .08f && FC_State.height >= .08f;
+}
+
+// Inertial prediction continues for navigation. Without a horizontal fix
+// its velocity bias is unobservable, even with small reported variance.
+static uint8_t pos_tilt_available (void) {
+    return flight.mode == MODE_POS && !flight_protected (&flight) && FC_State.vertical_valid &&
+           (!FC_State.mission_active || (flight.phase == PhaseFlight &&
+             FC_State.mission_state != FC_FAULT && FC_State.mission_state != FC_LAND)) &&
+           !flight.launch_allowed && FC_State.height >= .15f;
+}
+
+// Keep only the velocity of the last observed track.  A lost position
+// cannot define a return point.  Evaluate once per navigation update.
+static void update_pos_brake (void) {
+    coast.roll = coast.pitch = 0;
+    if (!pos_tilt_available () || flight.phase != PhaseFlight) {
+        coast.remaining = 0;
+        return;
     }
-    return FC_State.range_age_ms <= 100U && Sensors.range_m >= .15f;
+    float x = FC_State.vx, y = FC_State.vy;
+    float speed2 = x * x + y * y;
+    if (horizontal_control ()) {
+        coast.x = x;
+        coast.y = y;
+        coast.remaining = speed2 > 0 && finite_value (speed2) ? sqrtf (speed2) : 0;
+        return;
+    }
+    if (!(coast.remaining > 0)) return;
+    // Allow for unmodelled acceleration bias as well as Kalman uncertainty.
+    // 0.30 m/s^2 is the axis filter's startup bias standard deviation.
+    float bias = FC_State.flow_age_ms * .0003f;
+    float var = FC_State.velocity_variance + bias * bias;
+    if (!(x * coast.x + y * coast.y > 0 && var >= 0 && speed2 > 4 * var) ||
+        !finite_value (speed2) || !finite_value (FC_State.forward) ||
+        !finite_value (FC_State.right)) {
+        coast.remaining = 0;
+        return;
+    }
+    if (!FC_State.mission_active && (RH || RV)) return; // pilot has both axes
+    // Only oppose current motion. No integral or position term. Spend at
+    // most the last observed speed in commanded small-angle delta-v.
+    float speed = sqrtf (speed2);
+    float kp = fminf (loops.axis[SpeedForward].Kp, loops.axis[SpeedRight].Kp);
+    float gain = kp * (ManualTilt / (FullSpeedUnits * .02f * FlowUnitToMps));
+    float tilt = fminf (ManualTilt, gain * fminf (coast.remaining, speed - 2 * sqrtf (var)));
+    if (!(tilt > 0)) return;
+    coast.remaining -= tilt * (9.80665f * DEG_TO_RAD * .008f);
+    coast.roll = -FC_State.right * (tilt / speed);
+    coast.pitch = FC_State.forward * (tilt / speed);
+}
+
+static uint8_t alt_assist (void) {
+    // Only a deliberate ALT selection with centred sticks. A POS fallback
+    // retains selected == MODE_POS even after observations recover.
+    return flight.mode == MODE_ALT && flight.selected == MODE_ALT &&
+           !FC_State.mission_active && flight.phase == PhaseFlight &&
+           !RH && !RV && !LH && flow_locked ();
+}
+
+static uint8_t braking (void) {
+    /* Use the initial inertial estimate to brake drift off the pad.
+     * Never reinstate that estimate after a track has been lost. */
+    if (FC_State.mission_active && FC_State.mission_state == FC_TAKEOFF &&
+        !FC_State.mission_xy_acquired && !FC_State.horizontal_valid && !flight_protected (&flight) &&
+        !flight.launch_allowed && FC_State.vertical_valid && FC_State.range_age_ms <= 100U &&
+        Sensors.range_m >= .08f && FC_State.height >= .08f) return 1;
+    return (flight.mode == MODE_POS || alt_assist ()) && horizontal_control ();
+}
+
+/* Run the position loop once per navigation update. For the approximate
+ * speed loop v' = k (v_cmd - v), k/4 gives a critically damped hold. */
+static void hold_position (void) {
+    if (!position_hold.active) {
+        position_hold.x = FC_State.x;
+        position_hold.y = FC_State.y;
+        position_hold.active = 1;
+    }
+    float kp = fminf (loops.axis[SpeedForward].Kp, loops.axis[SpeedRight].Kp);
+    kp *= ManualTilt / (FullSpeedUnits * .02f);
+    float gain = kp * (9.80665f * DEG_TO_RAD / (4 * FlowUnitToMps));
+    float forward, right;
+    FC_HoldVelocity (position_hold.x, position_hold.y, gain, FullSpeedUnits * FlowUnitToMps, &forward, &right);
+    loops.axis[SpeedForward].Target = forward / FlowUnitToMps;
+    loops.axis[SpeedRight].Target = right / FlowUnitToMps;
 }
 
 static void pilot_targets (void) {
@@ -421,13 +596,57 @@ static void pilot_targets (void) {
         loops.axis[SpeedClimb].Target =
             LV ? LV * .5f : fmaxf (-15, fminf (15, (HoldCm - Height) * .5f));
     }
-    if (flight.mode == MODE_POS) {
-        loops.axis[SpeedRight].Target = RH * 4;
-        loops.axis[SpeedForward].Target = RV * 4;
-    } else {
-        loops.axis[AngleRoll].Target = RH * .2f;
-        loops.axis[AnglePitch].Target = -RV * .2f;
+    if (flight.mode == MODE_POS && !position_hold.active) {
+        int scale = horizontal_control () ? 4 : 0;
+        loops.axis[SpeedRight].Target = RH * scale;
+        loops.axis[SpeedForward].Target = RV * scale;
+    } else if (flight.mode == MODE_ALT) {
+        loops.axis[SpeedRight].Target = loops.axis[SpeedForward].Target = 0;
+    } else if (flight.mode == MODE_STAB) {
+        loops.axis[AngleRoll].Target = RH * (ManualTilt * .01f);
+        loops.axis[AnglePitch].Target = -RV * (ManualTilt * .01f);
     }
+}
+
+/* Unit DC gain. Two poles near the observed 6 rad/s mode attenuate
+ * its excitation without delaying the whole manual command. */
+static float shape_angle (float command, float state[2]) {
+    state[0] += .024f * (command - state[0]);
+    state[1] += .024f * (state[0] - state[1]);
+    return command - .2f * (state[0] - state[1]);
+}
+
+// Match the speed controller's slew during loss of feedback.
+static float pos_tilt (float previous, float request) {
+    const float step = ManualTiltRate * .004f;
+    return previous + fmaxf (-step, fminf (step, request - previous));
+}
+
+/* Once per attitude sample. Never filter an invalid optical correction. */
+static void alt_angles (void) {
+    if (flight.mode != MODE_ALT || FC_State.mission_active || flight_protected (&flight)) {
+        PilotRoll = PilotPitch = 0;
+        memset (pilot_shape, 0, sizeof (pilot_shape));
+        if (pos_tilt_available () && !braking ()) {
+            PID_t *roll = &loops.axis[AngleRoll], *pitch = &loops.axis[AnglePitch];
+            uint8_t assist = FC_State.mission_active || (!RH && !RV && flight.phase == PhaseFlight);
+            roll->Target = pos_tilt (roll->Target, assist ? coast.roll : RH * (ManualTilt * .01f));
+            pitch->Target = pos_tilt (pitch->Target, assist ? coast.pitch : -RV * (ManualTilt * .01f));
+        }
+        return;
+    }
+    PilotRoll += .1f * (RH * (ManualTilt * .01f) - PilotRoll);
+    PilotPitch += .1f * (-RV * (ManualTilt * .01f) - PilotPitch);
+    if (fabsf (PilotRoll) < .005f) PilotRoll = 0;
+    if (fabsf (PilotPitch) < .005f) PilotPitch = 0;
+    float roll = shape_angle (PilotRoll, pilot_shape[0]);
+    float pitch = shape_angle (PilotPitch, pilot_shape[1]);
+    if (braking ()) {
+        roll += loops.axis[SpeedRight].Out;
+        pitch -= loops.axis[SpeedForward].Out;
+    }
+    loops.axis[AngleRoll].Target = fmaxf (-ManualTilt, fminf (ManualTilt, roll));
+    loops.axis[AnglePitch].Target = fmaxf (-ManualTilt, fminf (ManualTilt, pitch));
 }
 
 static void protected_targets (void) {
@@ -448,7 +667,6 @@ static void targets (uint32_t now) {
     LaserWatchDog = FC_State.range_age_ms < 120U ? (uint16_t)(120U - FC_State.range_age_ms) : 0;
     if (flight.phase == PhaseStopped) return;
     const FlightInput input = {now,
-                               now - LastRcMs,
                                now - Sensors.baro_ms,
                                now - Sensors.range_ms,
                                FC_State.height,
@@ -460,26 +678,37 @@ static void targets (uint32_t now) {
                                UnderVoltageFlag,
                                FC_State.vertical_valid,
                                FC_State.range_age_ms <= 120U,
-                               FC_State.horizontal_valid,
+                               horizontal_control (),
                                FC_State.mission_active,
                                FC_State.mission_active && (FC_State.mission_state == FC_LAND ||
                                                            FC_State.mission_state == FC_FAULT)};
+    if (flight.launch_allowed && FC_PredictionFailed ()) flight.launch_allowed = 0;
     enum StopCause stop = flight_step (&flight, &input);
     if (stop != StopNone) {
         stop_for (stop);
         return;
     }
     if (flight.phase == PhaseReady) return;
+    if (position_hold.active && (flight.mode != MODE_POS || FC_State.mission_active ||
+        RH || RV || !braking ())) position_hold.active = 0;
     if (FC_State.mission_active || LV || flight.mode == MODE_STAB || flight_protected (&flight))
         HoldHeight = 0;
-    if (flight.mode != MODE_POS || !horizontal_control ()) {
+    if (!braking ()) {
         if (loops.axis[SpeedForward].Primed || loops.axis[SpeedRight].Primed) {
             PID_Init (&loops.axis[SpeedForward]);
             PID_Init (&loops.axis[SpeedRight]);
         }
-        loops.axis[AngleRoll].Target = loops.axis[AnglePitch].Target = 0;
+        if ((flight.mode != MODE_ALT && !pos_tilt_available ()) || flight_protected (&flight))
+            loops.axis[AngleRoll].Target = loops.axis[AnglePitch].Target = 0;
     }
-    if (flight_protected (&flight)) {
+    if (flight.auto_launch && flight.launch_allowed && FC_State.mission_state == FC_TAKEOFF &&
+        FC_State.mission_active &&
+        (flight.phase == PhaseTakeoff || flight.phase == PhaseInertial)) {
+        /* Freeze the route until a surface is acquired. No horizontal
+         * command, no synthetic Z observation and no direct throttle. */
+        loops.axis[SpeedForward].Target = loops.axis[SpeedRight].Target = 0;
+        loops.axis[SpeedClimb].Target = FC_State.command_climb * 100;
+    } else if (flight_protected (&flight)) {
         protected_targets ();
     } else if (FC_State.mission_active) {
         loops.axis[SpeedForward].Target = FC_State.command_forward / FlowUnitToMps;
@@ -507,8 +736,11 @@ static IRQ_STAGE void rate_control (void) {
         motors_off ();
         return;
     }
-    if (Throttle > 90) Throttle = 90;
+    if (Throttle > FlightMax) Throttle = FlightMax;
     if (Throttle < 0) Throttle = 0;
+    if (loops.launch && ((flight.phase != PhaseTakeoff && flight.phase != PhaseInertial) ||
+                         LH || RH || RV))
+        PID_EndLaunch (&loops);
     PID_Rates (&loops, gx, gy, gz, Throttle, motors);
     apply_motors ();
 }
@@ -543,7 +775,8 @@ static IRQ_STAGE void rest_gyro (float v[6], uint32_t now) {
             sum[0] = sum[1] = 0;
         }
 
-        uint8_t step = zero_push (&win, raw, now, FC_Parameter (19) ? 0 : AZOffset);
+        uint8_t step = zero_push (&win, raw, now, FC_Parameter (19) ? 0 : AZOffset,
+                                  FC_Parameter (20) ? NULL : Store_Data + 4);
         sum[0] += v[3];
         sum[1] += v[4];
 
@@ -589,6 +822,7 @@ static IRQ_STAGE void attitude_control (void) {
         return;
     }
     if (flight_run (&flight) != STATE_RUNNING) return;
+    alt_angles ();
     PID_Angles (&loops, Roll + RollTrim, Pitch + PitchTrim, Yaw,
                 FC_State.mission_active || flight_protected (&flight) ? 0 : LH);
 }
@@ -626,15 +860,18 @@ static uint8_t Flight_ProtocolCommand (uint8_t command, uint16_t sequence) {
         AutoBaro = command == FL_BaroPrimary;
         return 0;
     case FL_CancelMission:
-        if (flight_protected (&flight)) return 7;
-        release_mission ();
+        if (flight_protected (&flight) && !(flight.phase == PhaseInertial && FC_State.mission_active))
+            return 7;
+        release_mission (TakeoverStation);
         return 0;
     case FL_Land:
         if (flight_run (&flight) != STATE_RUNNING || flight_protected (&flight) ||
-            flight.mode == MODE_STAB || !FC_Land (now))
+            flight.mode == MODE_STAB || !FC_Land (now, horizontal_control () && FC_State.height >= .15f))
             return 7;
-        flight.mode = FC_State.horizontal_valid ? MODE_POS : MODE_ALT;
-        loops.axis[AngleRoll].Target = loops.axis[AnglePitch].Target = 0;
+        // Keep the mission in charge so restored observations can brake
+        // a descent even if XY was unavailable at the time of the request.
+        flight.mode = MODE_POS;
+        reset_horizontal ();
         return 0;
     case FL_SaveParameters:
         if (flight.phase != PhaseStopped || SavePending || Store_Busy) return 6;
@@ -660,9 +897,28 @@ static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uin
                                          uint32_t *sample_ms) {
     static Telemetry_t t;
     t.core = FC_State;
+    if ((group == 36 || group == 52) && flight_run (&flight) == STATE_RUNNING &&
+        !FC_State.mission_active && flight.mode == MODE_POS) {
+        t.core.target_x = position_hold.active ? position_hold.x : FC_State.x;
+        t.core.target_y = position_hold.active ? position_hold.y : FC_State.y;
+        t.core.command_forward = loops.axis[SpeedForward].Target * FlowUnitToMps;
+        t.core.command_right = loops.axis[SpeedRight].Target * FlowUnitToMps;
+    }
     t.now = FlightMillis;
     t.imu_ms = Sensors.imu_ms;
     t.attitude_ms = AngleMs;
+    if (group == 61) {
+        t.velocity_ms = VelocityMs;
+        t.horizontal_control_active = flight_run (&flight) == STATE_RUNNING && braking ();
+        for (uint16_t i = 0; i < 2; ++i) {
+            PID_t *velocity = &loops.axis[SpeedForward + i];
+            t.horizontal_gains[i * 4] = velocity->Primed ? loops.applied_kp[i] : velocity->Kp;
+            t.horizontal_gains[i * 4 + 1] = velocity->Primed ? loops.applied_ki[i] : velocity->Ki;
+            t.horizontal_gains[i * 4 + 2] = velocity->Kd;
+            t.horizontal_gains[i * 4 + 3] = ManualTilt;
+        }
+        return Telemetry_Pack (group, &t, payload, length, sample_ms);
+    }
     if (group == 60) {
         t.phase = flight.phase;
         t.phase_since = flight.entered_ms;
@@ -673,15 +929,15 @@ static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uin
         t.transitions = flight.transitions;
         t.control = (FC_State.vertical_valid ? 1U : 0U) | (FC_State.horizontal_valid ? 2U : 0U) |
                     (FC_State.mission_active ? 4U : 0U) | (flight.launch_allowed ? 8U : 0U) |
-                    (flight.mode == MODE_POS && flight_run (&flight) == STATE_RUNNING &&
-                             horizontal_control ()
+                    (uint8_t)(flight.takeover << 5) |
+                    (flight_run (&flight) == STATE_RUNNING && braking ()
                          ? 16U
                          : 0U);
         t.stick[0] = LH;
         t.stick[1] = LV;
         t.stick[2] = RH;
         t.stick[3] = RV;
-        t.collective = (uint8_t)(Throttle < 0 ? 0 : Throttle > 90 ? 90 : Throttle);
+        t.collective = (uint8_t)(Throttle < 0 ? 0 : Throttle > 100 ? 100 : Throttle);
         return Telemetry_Pack (group, &t, payload, length, sample_ms);
     }
     if (group == 59) {
@@ -707,8 +963,8 @@ static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uin
     t.velocity_ms = VelocityMs;
     t.sensor_ready = (Sensors.imu_ready ? 1U : 0U) | (Sensors.range_ready ? 2U : 0U) |
                      (Sensors.flow_ready ? 4U : 0U) | (Sensors.baro_ready ? 8U : 0U) |
-                     (Sensors.mag_ready ? 16U : 0U);
-    t.sensor_seen = Sensors.sample_seen;
+                     (Sensors.mag_ready ? 16U : 0U) | (Sensors.range_boot << 5);
+    t.sensor_seen = Sensors.sample_seen | (Sensors.flow_boot << 5);
     t.sensor_ms[0] = Sensors.imu_ms;
     t.sensor_ms[1] = Sensors.range_ms;
     t.sensor_ms[2] = Sensors.flow_ms;
@@ -749,6 +1005,7 @@ static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uin
               (FC_State.vertical_valid ? 2U : 0U) | (FC_Parameter (11) != 0 ? 4U : 0U) |
               (FC_Parameter (19) != 0 ? 8U : 0U) | (FC_Parameter (20) != 0 ? 16U : 0U) |
               (FC_State.range_age_ms <= 120 ? 32U : 0U) | (MagAccepted ? 64U : 0U) |
+              (position_hold.active ? 128U : 0U) |
               (FC_State.mission_active ? 256U : 0U) | (AttitudeSeeded ? 512U : 0U) |
               ((uint16_t)PAA3905_InitFault () << 12);
     t.imu[0] = Sensors.ax;
@@ -770,7 +1027,8 @@ static uint8_t Flight_ProtocolTelemetry (uint8_t group, uint8_t payload[18], uin
     t.acceleration[2] = az;
     t.mag_norm = FC_Parameter (12);
     t.declination = FC_Parameter (13);
-    t.mag_flags = (FC_Parameter (11) != 0 ? 2U : 0U) | (MagAccepted ? 1U : 0U);
+    t.mag_flags = (FC_Parameter (11) != 0 ? 2U : 0U) | (MagAccepted ? 1U : 0U) |
+                  (FC_State.mission_active ? 4U : 0U);
     for (uint16_t i = 0; i < 3; ++i) {
         t.mag_calibrated[i] = 0;
         if (group == 42)
@@ -952,7 +1210,9 @@ static __attribute__ ((noinline)) void flight_initialize (void) {
 #endif
     if (!finite_value (RollTrim) || fabsf (RollTrim) > 10) RollTrim = 0;
     if (!finite_value (PitchTrim) || fabsf (PitchTrim) > 10) PitchTrim = 0;
-    BatteryVoltage = AD_GetBatteryVoltage ();
+    battery_count = battery_next = 0;
+    BatteryVoltage = 0;
+    battery_sample (AD_GetBatteryVoltage ());
     Timer_Init ();
 }
 
@@ -960,20 +1220,21 @@ static __attribute__ ((noinline)) void flight_initialize (void) {
  * Let TIM1 preempt the bus, and publish only complete, timestamped results. */
 static volatile uint8_t range_due, range_result;
 static uint8_t range_status;
-static uint16_t range_mm;
+static uint16_t range_mm, range_sigma_q2;
 static uint32_t range_stamp;
 
 static void range_foreground (void) {
     if (!range_due || range_result) return;
     range_due = 0;
     uint32_t stamp = FlightMillis;
-    uint16_t mm = 0;
+    uint16_t mm = 0, sigma = 0;
     uint8_t status = 0;
-    uint8_t result = SensorHub_Range (stamp, &mm, &status);
+    uint8_t result = SensorHub_Range (stamp, &mm, &status, &sigma);
     if (!result) return;
     uint32_t mask = lock_irq ();
     range_stamp = stamp;
     range_mm = mm;
+    range_sigma_q2 = sigma;
     range_status = status;
     range_result = result;
     unlock_irq (mask);
@@ -999,6 +1260,11 @@ static IRQ_STAGE void baro_tick (uint32_t now) {
     /* Keep full-rate telemetry; adjacent pressure samples share slow drift. */
     if ((uint32_t)(now - fuse_ms) < BaroFuseMs) return;
     fuse_ms = now;
+    /* Reject downwash before a laser-first start can absorb it as a
+     * descent. Keep the raw sample and the last accepted time distinct. */
+    if ((flight.launch_allowed || (flight.auto_launch && flight_run (&flight) == STATE_RUNNING &&
+                                   FC_State.height < .15f)) &&
+        BaroRelM < flight.pad_baro - .20f) return;
     FC_Barometer (BaroRelM, now);
 }
 
@@ -1024,7 +1290,16 @@ static void range_tick (uint32_t now) {
             Sensors.range_ms = range_stamp;
             Sensors.sample_seen |= 2U;
             LaserHeight = Sensors.range_m * 100;
-            if (range_mm)
+            /* One fresh VL53 return is enough only when its own reported
+             * noise is within the filter model and its projected range
+             * agrees with the inertial prediction. Never feed an unqualified
+             * first return to the worker, even with a fresh barometer. */
+            if (flight.launch_allowed) {
+                if (range_status || !range_sigma_q2 || range_sigma_q2 > 120 ||
+                    range_mm < 40 || range_mm >= 200 ||
+                    !FC_LaunchRange (Sensors.range_m, range_stamp))
+                    ++Sensors.range_invalid;
+            } else if (range_mm)
                 FC_BoardRange (Sensors.range_m, range_stamp, stable && prev_mm);
             else
                 ++Sensors.range_invalid;
@@ -1047,9 +1322,8 @@ static void flight_foreground (void) {
         uint32_t now = FlightMillis;
         link_foreground (now);
         if ((uint32_t)(now - battery_ms) >= 50U) {
-            float v = AD_GetBatteryVoltage ();
             battery_ms = now;
-            if (v > 0 && v < 6) BatteryVoltage += .2f * (v - BatteryVoltage);
+            battery_sample (AD_GetBatteryVoltage ());
         }
         if (NRF24L01_Receive () == 1) {
             ++RadioReceived;
@@ -1246,6 +1520,9 @@ void TIM1_UP_IRQHandler (void) {
         return;
     }
 #endif
+    /* TIM1 owns the 1 kHz duty integral. A slow stick spends only
+     * the fraction of the abort budget actually applied to the motors. */
+    if (flight.launch_allowed) flight.blind_duty += (uint32_t)(Throttle * Throttle);
     consume_remote (now);
     if (!FC_NavigationPoll (now)) {
         if (flight.phase != PhaseStopped) stop_for (StopNavAge);
@@ -1255,6 +1532,7 @@ void TIM1_UP_IRQHandler (void) {
         }
     }
     external_tick (now);
+    /* Factory default: strictly below 2.8 V for >1000 consecutive 1 ms ticks. */
     if (BatteryVoltage < FC_Parameter (15)) {
         if (low_count < 1000)
             ++low_count;
@@ -1267,7 +1545,7 @@ void TIM1_UP_IRQHandler (void) {
         if (ZeroMode == ZeroSample) {
             int16_t raw[6] = {Sensors.ax, Sensors.ay, Sensors.az,
                               Sensors.gx, Sensors.gy, Sensors.gz};
-            uint8_t step = fresh_imu ? zero_push (&ZeroWin, raw, now, AZOffset)
+            uint8_t step = fresh_imu ? zero_push (&ZeroWin, raw, now, AZOffset, Store_Data + 4)
                                      : zero_reject (&ZeroWin, ZeroMissing, 0);
             if (step == ZeroMotion)
                 zero_end (step);
@@ -1343,11 +1621,35 @@ void TIM1_UP_IRQHandler (void) {
         }
 #endif
     }
+    /* Consume the last 8 ms navigation result before the angle update.
+     * Keep estimator and controller work on different TIM1 ticks. */
+    if (phase == 1) {
+        if (flight_run (&flight) == STATE_RUNNING && FC_State.horizontal_valid &&
+            FC_State.vertical_valid && !flight_protected (&flight) &&
+            !(Sensors.motion & 1U) && FC_State.range_age_ms <= 80U && Sensors.range_m >= .08f &&
+            FC_State.flow_age_ms <= (FC_NavigationActive () ? 16U : 0U)) {
+            if (good_flow_ticks < FlowLockTicks) ++good_flow_ticks;
+        } else
+            good_flow_ticks = 0;
+        ForwardVel = FC_State.forward / FlowUnitToMps;
+        RightVel = FC_State.right / FlowUnitToMps;
+        targets (now);
+        VelocityMs = now;
+        update_pos_brake ();
+        if (flight_run (&flight) == STATE_RUNNING && braking ()) {
+            if (flight.mode == MODE_POS && !FC_State.mission_active && !RH && !RV)
+                hold_position ();
+            uint8_t learn = good_flow_ticks >= FlowLockTicks && flight.phase == PhaseFlight &&
+                            fabsf (gz) < 30 && !LH && !RH && !RV;
+            loops.pos_mode = flight.mode == MODE_POS;
+            PID_Horizontal (&loops, ForwardVel, RightVel, learn, ManualTilt);
+        }
+    }
     if ((phase & 3U) == 1 && AttWin.count) {
         AngleMs = now;
         attitude_control ();
     }
-    if (phase == 1) FC_PrepGyro (now + 6U);
+    if (phase == 5) FC_PrepGyro (now + 2U);
     if (phase == 5 && !(FC_NavigationActive () && LinkPending && LinkRequest[2] == 9))
         link_tick (now);
     if (phase == 3) {
@@ -1369,19 +1671,48 @@ void TIM1_UP_IRQHandler (void) {
             flight.phase != PhaseLimited &&
             (FC_State.vertical_valid || flight.phase == PhaseInertial)) {
             /* Downward bias while resting on the pad must not add thrust. */
-            float climb = flight.phase == PhaseInertial && DownVel < 0 ? 0 : DownVel;
-            int16_t ceiling =
-                flight.launch_allowed ? (Throttle < LaunchMax - 4 ? Throttle + 4 : LaunchMax) : 100;
+            float climb = flight.launch_allowed && DownVel < 0 ? 0 : DownVel;
+            PID_t *vertical = &loops.axis[SpeedClimb];
+            /* A velocity spike can pause feed-forward on the pad. End it
+             * permanently at the first accepted range on a blind launch. */
+            const uint8_t taking_off = FC_State.mission_active && FC_State.mission_state == FC_TAKEOFF;
+            const uint8_t rising = vertical->Target > 0 && climb >= vertical->Target / 3;
+            if (!taking_off || (flight.phase != PhaseTakeoff && flight.phase != PhaseInertial) ||
+                (!flight.launch_allowed && (flight.auto_launch || rising || FC_State.height >= .15f)))
+                flight.spool_up = 0;
+            const uint8_t boost = flight.spool_up && vertical->Target > 0 && !rising;
+            const int16_t step = taking_off ? AutoLaunchStep : 4;
+            const int16_t top = taking_off ? AutoLaunchMax :
+                                flight.launch_allowed && !flight.auto_launch ? LaunchMax : FlightMax;
+            int16_t ceiling = (flight.launch_allowed || taking_off) && Throttle < top - step
+                                  ? Throttle + step : top;
+            /* On the pad, bring the equilibrium term up gradually. A
+             * velocity PI alone can need over a second to build hover effort. */
+            if (boost && vertical->Ki > 0 && vertical->Integral < Throttle) {
+                float balance = AutoLaunchMax - vertical->Kp * vertical->Target;
+                if (vertical->Integral < balance)
+                    vertical->Integral = fminf (balance, vertical->Integral + step);
+            }
             Throttle = PID_Climb (&loops, climb, ceiling);
+            /* Leave D unprimed for the first range-corrected velocity.
+             * A datum change must not generate a downward throttle kick. */
+            if (flight.auto_launch && flight.launch_allowed) {
+                vertical->Primed = 0;
+                vertical->Derivative = 0;
+            }
         }
     }
     if (phase == 7) {
         uint8_t gyroFresh =
             AttitudeSeeded && Sensors.imu_ready && (uint32_t)(now - Sensors.imu_ms) <= 20U;
-        VelocityMs = now;
         float acc[3];
-        if (imu_mean (&NavWin, acc, 3) && gyroFresh)
-            FC_BoardPredict (acc[0], acc[1], acc[2], now, flight.phase == PhaseStopped);
+        if (imu_mean (&NavWin, acc, 3) && gyroFresh &&
+            !FC_BoardPredict (acc[0], acc[1], acc[2], now, flight_run (&flight) != STATE_RUNNING) &&
+            flight_run (&flight) == STATE_RUNNING && flight.mode != MODE_STAB &&
+            flight.phase != PhaseLimited) {
+            flight.launch_allowed = 0;
+            enter_phase (&flight, now, PhaseLimited, CauseVertical);
+        }
         /* External acquisition may be newer than the last navigation state.
          * Process after prediction, before optical input; never retimestamp it. */
         if (FC_NavigationActive () && LinkPending && LinkRequest[2] == 9) link_tick (now);
@@ -1399,22 +1730,22 @@ void TIM1_UP_IRQHandler (void) {
         } else
             FC_FlowGap ();
         if (!FC_NavigationSubmit (now) && flight.phase != PhaseStopped) stop_for (StopNavSubmit);
-        /* MissionTick already refreshes the navigation snapshot. */
+        FC_Refresh (now);
+    }
+    if (phase == 5) {
+        /* The optical fusion tick was exceeding 1 ms. Use the latest
+         * refreshed navigation state here, before the next prediction. */
         if (flight_run (&flight) == STATE_RUNNING && FC_State.mission_active &&
             now - LastRcMs <= (uint32_t)FC_Parameter (16)) {
-            FC_MissionTick (now, .008f, BatteryVoltage < FC_Parameter (14), UnderVoltageFlag);
+            /* Parameter 14 gates arming only. targets() owns the same
+             * sustained undervoltage response for every running mode. */
+            if (!UnderVoltageFlag && !(flight.auto_launch && flight.launch_allowed &&
+                                      FC_State.mission_state == FC_TAKEOFF))
+                FC_MissionTick (now, .008f, 0, 0, braking ());
             if (FC_State.stop_motors) stop_for (StopMission);
-        } else {
-            FC_Refresh (now);
-            if (FC_State.mission_active) FC_StopMission ();
-        }
-        ForwardVel = FC_State.forward / FlowUnitToMps;
-        RightVel = FC_State.right / FlowUnitToMps;
-        targets (now);
-        if (flight_run (&flight) == STATE_RUNNING && flight.mode == MODE_POS &&
-            horizontal_control ()) {
-            PID_Horizontal (&loops, ForwardVel, RightVel);
-        }
+            targets (now);
+        } else if (FC_State.mission_active)
+            FC_StopMission ();
         uint8_t descending = flight.mode == MODE_STAB ? LV <= 0 : loops.axis[SpeedClimb].Target < 0;
         uint8_t contact = !FC_State.mission_active && descending && FC_State.vertical_valid &&
                           Height < 6 && fabsf (DownVel) < 8 &&

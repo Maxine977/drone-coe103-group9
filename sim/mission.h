@@ -6,9 +6,9 @@ struct Mission {
     // 任务参数（开题报告的初始讨论值，待教师确认）
     float cruiseHeight = 0.477f;        // 巡航高度 47.7 cm (m)
     float side = 5.0f;                  // 正方形边长 (m)
-    float epsP = 0.15f;                 // 到点：水平距离阈值 (m)
+    float epsP = 0.25f;                 // 到点水平距离上限 (m)
     float epsH = 0.10f;                 // 到点：高度误差阈值 (m)
-    float epsV = 0.05f;                 // 到点：水平速度阈值 (m/s)
+    float epsV = 0.12f;                 // 水平速度须低于该值 (m/s)
     float confirmTime = 0.5f;           // 条件需连续满足的时间 (s)
     float dwellTime = 2.0f;             // 每个节点停留时间 (s)
 

@@ -57,6 +57,20 @@ struct FlowSample {
     Vec3 gyro; // mean body gyro rad/s over the delayed optical interval
 };
 
+// Track consecutive usable exposures independently of the last fused fix.
+// Missing frames and bad geometry reset acquisition at the caller.
+class FlowConfidence {
+    uint32_t last;
+    uint8_t samples;
+
+public:
+    FlowConfidence () { reset (); }
+    void reset () { last = samples = 0; }
+    bool ready () const { return samples >= 127; } // 126 intervals = 1008 ms
+    uint8_t streak () const { return samples; }
+    bool push (const FlowSample& s, uint32_t stamp);
+};
+
 class FlowVelocity {
 public:
     FlowConfig config;
@@ -87,7 +101,8 @@ public:
     // Quality-gated raw conversion without mixing different measurement windows.
     // Optional worst-axis speed per count for the caller's noise model.
     bool convert (const FlowSample& s, const Vec3& arm = flow_arm (),
-                  const FlowView& view = FlowView (), float *step = 0);
+                  const FlowView& view = FlowView (), float *step = 0,
+                  bool allow_warning = false);
 
 private:
     uint8_t streak;
@@ -112,8 +127,24 @@ public:
     using FlowVelocity::reset;
 
     FlowStream () : quant_var (0), last_ms (0) {}
+    // Keep the exposure clock advancing on a rejected innovation, but
+    // prevent that velocity and its noise from leaking into the next fix.
+    struct FilterState {
+        Vec3 velocity;
+        float noise;
+    };
+    FilterState filter_state () const {
+        FilterState prior = {filtered, quant_var};
+        return prior;
+    }
+    void reject (const FilterState& prior) {
+        filtered = prior.velocity;
+        quant_var = prior.noise;
+        distrust ();
+    }
     // The retained velocity here is world-relative; raw stays body-relative.
-    bool ingest (const FlowSample& s, const struct FlowGeometryMean& geom, uint32_t stamp);
+    bool ingest (const FlowSample& s, const struct FlowGeometryMean& geom, uint32_t stamp,
+                 bool allow_warning = false);
 };
 }
 #endif

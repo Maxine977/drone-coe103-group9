@@ -9,7 +9,7 @@ import math
 SIDE, HEIGHT = 5.0, 0.477                    # square side (m), cruise height 47.7 cm (m)
 START = (0.0, 0.0)
 NODES = [(SIDE, 0.0), (SIDE, SIDE), (0.0, SIDE), (0.0, 0.0)]   # (x forward, y right)
-E0_PATH, E0_XY, E0_H = 0.20, 0.40, 0.15      # full-score error thresholds (m)
+E0_PATH, E0_XY, E0_H = 0.10, 0.25, 0.15      # full-score error thresholds (m)
 W_PATH, W_XY, W_H = 4, 3, 3                  # revised proposal: precision total 10
 WINDOW = 1.0                                 # evaluate the last 1 s of each dwell
 DWELL_REQUIRED = 2.0                         # continuous dwell; no gap bridging

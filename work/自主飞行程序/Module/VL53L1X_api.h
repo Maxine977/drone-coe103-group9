@@ -93,6 +93,7 @@ typedef struct {
  */
 typedef struct {
 	uint8_t Status;		/*!< ResultStatus */
+	uint16_t SigmaQ2;       /*!< RESULT__SIGMA_SD0, quarter millimetres */
 	uint16_t Distance;	/*!< ResultDistance */
 	uint16_t Ambient;	/*!< ResultAmbient */
 	uint16_t SigPerSPAD;/*!< ResultSignalPerSPAD */

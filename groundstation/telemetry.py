@@ -60,6 +60,9 @@ GROUPS = {
          ('schema','phase','selected_mode','effective_mode','cause','stop_code','transitions','control')) +
          (raw('phase_since_ms','I'),) + tuple(raw(n,'b') for n in ('lh','lv','rh','rv')) +
          (raw('collective_percent','B'),raw('mission_state','B'))),
+    61: ('controller_gains', (raw('schema','B'),raw('active','B')) +
+         (u('forward_kp',100000),u('forward_ki',100000),u('forward_kd',100000),u('forward_limit_deg',100),
+          u('right_kp',100000),u('right_ki',100000),u('right_kd',100000),u('right_limit_deg',100))),
     59: ('zero_health', (i('roll_trim_deg',100), i('pitch_trim_deg',100),
                          raw('ax_offset','h'), raw('ay_offset','h'), raw('az_offset','h'), raw('gz_offset','h'),
                          raw('zero_count','H'), raw('zero_mode','B'), raw('zero_reason','B'), raw('zero_detail','h'))),
@@ -75,6 +78,8 @@ def decode(frame: Frame) -> dict:
         raise ValueError('Unknown telemetry group or invalid length')
     if frame.type == 60 and frame.payload[0] != 1:
         raise ValueError('Unsupported flight status schema')
+    if frame.type == 61 and frame.payload[0] != 1:
+        raise ValueError('Unsupported controller gains schema')
     name, fields = GROUPS[frame.type]
     values, offset = {}, 0
     for field in fields:

@@ -37,38 +37,117 @@ static void flow_trust() {
     s.range_age=.01f;s.height=.1f;CHECK(f.update(s));
     base=f.variance;
     for(int i=0;i<20;++i) CHECK(f.update(s)&&f.variance==base);
+    s.height=1.2f;
+    for(unsigned mode=0;mode<3;++mode){
+        s.observation=(mode<<6)|63;
+        s.shutter=mode==2?0x25998:65520;
+        s.quality=85;
+        g9::FlowConfidence confidence;
+        CHECK(f.update(s));base=f.variance;
+        for(unsigned i=0;i<=128;++i){
+            CHECK(f.update(s)&&f.variance==base);
+            CHECK(confidence.push(s,i*8)==(i>=126));
+        }
+        s.quality=84;CHECK(!confidence.push(s,129*8));
+        s.quality=120;s.shutter=0;CHECK(!confidence.push(s,130*8));
+        s.shutter=65520;s.motion=1;CHECK(!confidence.push(s,131*8));
+        s.motion=0;
+    }
+}
+
+static void challenging_surface() {
+    // Acquire on elapsed exposure timestamps across uint32 wrap. A single
+    // warning immediately stops fusion while inertial propagation continues.
+    const unsigned start=0xffffff00U;
+    FC_Init();FC_SeedAttitude(0,0,1,0);
+    for(unsigned i=0;i<=1008;i+=8) {
+        if(i%40==0)CHECK(FC_Range(.733f,start+i));
+        CHECK(!!FC_Flow(0,0,120,63,0x10,65520,.008f,0,0,0,start+i)==(i>1000));
+    }
+    FC_Refresh(start+1008);CHECK(FC_State.horizontal_valid);
+    FC_NavDiagnostics_t d;
+    FC_NavigationDiagnostics(start+1008,&d);CHECK(d.accepted_flow==1);
+    CHECK(!FC_Flow(0,0,91,63,0x13,10028,.008f,0,0,0,start+1016));
+    FC_Refresh(start+1016);CHECK(!FC_State.horizontal_valid);
+    for(unsigned i=1024;i<=2032;i+=8) {
+        if(i%40==0)CHECK(FC_Range(.733f,start+i));
+        CHECK(FC_Predict(-.01f,0,1,.008f));
+        CHECK(!!FC_Flow(0,0,91,63,0x10,10028,.008f,0,0,0,start+i)==(i>2024));
+        FC_Refresh(start+i);
+        if(i==2024)CHECK(!FC_State.horizontal_valid&&FC_State.x>.04f&&FC_State.vx>.09f);
+    }
+    FC_NavigationDiagnostics(start+2032,&d);
+    CHECK(d.accepted_flow==2&&FC_State.horizontal_valid);
+    FC_FlowGap();FC_Refresh(start+2040);CHECK(!FC_State.horizontal_valid);
+    CHECK(!FC_Flow(0,0,91,63,0x10,10028,.008f,0,0,0,start+2048));
+}
+
+static void flow_innovation_recovery() {
+    FC_Init();FC_SeedAttitude(0,0,1,0);
+    for(unsigned t=0;t<=1200;t+=8){
+        if(t%40==0)CHECK(FC_Range(.477f,t));
+        CHECK(!!FC_Flow(0,0,100,63,128,100,.008f,0,0,0,t)==(t>=1008));
+    }
+    FC_NavDiagnostics_t d;
+    FC_NavigationDiagnostics(1200,&d);
+    unsigned before=d.accepted_flow;
+    CHECK(d.valid&&before>0);
+    // Large, convertible displacement rejected by the velocity innovation gate.
+    CHECK(!FC_Flow(16,0,100,63,128,100,.008f,0,0,0,1208));
+    FC_NavigationDiagnostics(1208,&d);
+    CHECK(d.valid&&d.accepted_flow==before&&d.innovation==1&&d.window_end_age_ms==8);
+    CHECK(FC_Flow(0,0,100,63,128,100,.008f,0,0,0,1216));
+    FC_Refresh(1216);FC_NavigationDiagnostics(1216,&d);
+    CHECK(d.valid&&d.accepted_flow==before+1&&d.window_end_age_ms==0);
+    CHECK(FC_State.vx==0&&FC_State.vy==0); // the rejected sample never entered the LPF history
+    for(unsigned t=1224;t<=1424;t+=8){
+        if(t%40==0)CHECK(FC_Range(.477f,t));
+        CHECK(!FC_Flow(16,0,100,63,128,100,.008f,0,0,0,t));
+        FC_NavigationDiagnostics(t,&d);
+        CHECK(d.accepted_flow==before+1&&d.window_end_age_ms==t-1216);
+        CHECK(d.innovation==1+(t-1216)/8&&!!d.valid==(t-1216<=200));
+    }
+    for(unsigned t=1432;t<=2440;t+=8){
+        if(t%40==0)CHECK(FC_Range(.477f,t));
+        CHECK(!!FC_Flow(0,0,100,63,128,100,.008f,0,0,0,t)==(t==2440));
+    }
 }
 
 static void stop_without_fix() {
     FC_Init();FC_SeedAttitude(0,0,1,0);
-    CHECK(FC_Range(.5f,0));
-    CHECK(FC_Flow(-1,0,100,63,128,100,.008f,0,0,0,8));
-    for(unsigned t=16;t<=240;t+=8) CHECK(FC_BoardPredict(0,0,1,t,1));
-    FC_Refresh(240);
+    for(unsigned t=0;t<=1008;t+=8) {
+        if(t%40==0)CHECK(FC_Range(.5f,t));
+        CHECK(!!FC_Flow(-1,0,100,63,128,100,.008f,0,0,0,t)==(t>1000));
+    }
+    for(unsigned t=1016;t<=1240;t+=8) CHECK(FC_BoardPredict(0,0,1,t,1));
+    FC_Refresh(1240);
     float pos=FC_State.x,var=FC_State.position_variance;
     CHECK(!FC_State.horizontal_valid&&FC_State.vx==0);
-    for(unsigned t=248;t<=2240;t+=8) CHECK(FC_BoardPredict(.01f,0,1,t,1));
-    FC_Refresh(2240);
+    for(unsigned t=1248;t<=3240;t+=8) CHECK(FC_BoardPredict(.01f,0,1,t,1));
+    FC_Refresh(3240);
     CHECK(FC_State.x==pos&&FC_State.position_variance>var+.01f);
-    CHECK(FC_Range(.5f,2240));
-    // A new range cannot retroactively validate an expired exposure.
-    CHECK(!FC_Flow(0,0,100,63,0,100,.008f,0,0,0,2240));
-    CHECK(FC_BoardPredict(0,0,1,2248,1));
-    CHECK(FC_BoardPredict(0,0,1,2256,1));
-    CHECK(FC_Flow(0,0,100,63,0,100,.008f,0,0,0,2256));
-    FC_Refresh(2256);
+    CHECK(FC_Range(.5f,3240));
+    CHECK(!FC_Flow(0,0,100,63,0,100,.008f,0,0,0,3240));
+    for(unsigned t=3248;t<=4280;t+=8) {
+        if(t%40==0)CHECK(FC_Range(.5f,t));
+        CHECK(FC_BoardPredict(0,0,1,t,1));
+        FC_Flow(0,0,100,63,0,100,.008f,0,0,0,t);
+    }
+    FC_Refresh(4280);
     CHECK(FC_State.horizontal_valid&&FC_State.position_variance>var+.01f);
 }
 
 static void flow_frame_invariance() {
     FC_Init();CHECK(FC_SetParameter(7,.001f));CHECK(FC_SetParameter(8,0));CHECK(FC_ApplyParameters());
-    FC_SeedAttitude(0,0,1,0);CHECK(FC_Attitude(0,0,1,0,0,0,.004f));CHECK(FC_Range(.1f,0));
-    for(unsigned t=8;t<=80;t+=8){CHECK(FC_Flow(-20,0,100,63,128,100,.008f,0,0,0,t));FC_Refresh(t);}
+    FC_SeedAttitude(0,0,1,0);CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
+    for(unsigned t=0;t<=1080;t+=8){
+        if(t%40==0)CHECK(FC_Range(.1f,t));
+        CHECK(!!FC_Flow(-20,0,100,63,128,100,.008f,0,0,0,t)==(t>1000));
+        FC_Refresh(t);
+    }
     float before=FC_State.vx;CHECK(before>.24f&&fabsf(FC_State.vy)<1.e-6f);
-    // Identical world velocity, expressed after a 90-degree body heading change.
-    // A coordinate change alone must not create lateral velocity or braking.
     FC_SeedAttitude(0,0,1,g9::pi*.5f);CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
-    CHECK(FC_Flow(0,20,100,63,128,100,.008f,0,0,0,88));FC_Refresh(88);
+    CHECK(FC_Flow(0,20,100,63,128,100,.008f,0,0,0,1088));FC_Refresh(1088);
     CHECK(FC_State.vx>=before-1.e-6f&&fabsf(FC_State.vy)<1.e-6f);
 }
 static void flow_rotating_basis() {
@@ -220,19 +299,35 @@ static void test_control_bank() {
     PID_ResetBank(&bank,179);
     PID_Angles(&bank,0,0,-179,0);
     CHECK(bank.axis[RateYaw].Target==-2);
-    PID_Horizontal(&bank,3,-2);
+    for(int i=0;i<40;++i) PID_Horizontal(&bank,3,-2,0,3);
     CHECK(bank.axis[AngleRoll].Target==2 && bank.axis[AnglePitch].Target==3);
     PID_t &climb=bank.axis[SpeedClimb];
     climb.Target=10;
     CHECK(PID_Climb(&bank,0,72)==10);
     CHECK(fabsf(climb.Integral-.32f)<1e-5f);
     CHECK(PID_Climb(&bank,0,4)==4 && fabsf(climb.Integral-.32f)<1e-5f);
+    // A climb transient can push the next rise ceiling below equilibrium.
+    // Recover without losing trim or integrating against that ceiling.
+    climb.Kp=1.5f;climb.Ki=2;climb.Target=15;climb.Integral=42;
+    CHECK(PID_Climb(&bank,30,72)==19);
+    float equilibrium=climb.Integral;
+    CHECK(equilibrium<42&&equilibrium>41);
+    CHECK(PID_Climb(&bank,0,23)==23&&climb.Integral==equilibrium);
+    CHECK(PID_Climb(&bank,20,27)==27&&climb.Integral<equilibrium);
+    for(int cap=31;cap<63;cap+=4)CHECK(PID_Climb(&bank,0,cap)==cap);
+    CHECK(PID_Climb(&bank,0,67)>=64);
     PID_ResetBank(&bank,0);
     int16_t motor[4];
     PID_Rates(&bank,-3,4,-2,50,motor);
     CHECK(motor[0]==51 && motor[1]==41 && motor[2]==55 && motor[3]==53);
     g9::Vec3 axis=g9::quad_axes(motor);
     CHECK(axis.x==3 && axis.y==-4 && axis.z==2);
+    PID_Rates(&bank,-3,4,-2,100,motor);
+    axis=g9::quad_axes(motor);
+    CHECK(axis.x==3&&axis.y==-4&&axis.z==2);
+    CHECK(motor[2]==100&&motor[1]==86);
+    PID_Rates(&bank,0,0,0,100,motor);
+    for(unsigned i=0;i<4;++i) CHECK(motor[i]==100);
     PID_Rates(&bank,0,0,0,50,motor);
     CHECK(climb.Integral==0 && !climb.Primed);
 
@@ -240,42 +335,179 @@ static void test_control_bank() {
     conservative[3*SpeedForward]=conservative[3*SpeedRight]=.04f;
     conservative[3*SpeedForward+1]=conservative[3*SpeedRight+1]=.01f;
     PID_Configure(&bank,conservative);
-    PID_Horizontal(&bank,96,-96); // about 0.256 m/s in the board's flow units
-    CHECK(fabsf(bank.axis[SpeedForward].Out)>3.8f&&fabsf(bank.axis[SpeedForward].Out)<3.9f);
-    CHECK(fabsf(bank.axis[SpeedRight].Out)>3.8f&&fabsf(bank.axis[SpeedRight].Out)<3.9f);
-    PID_Horizontal(&bank,1000,-1000);
-    CHECK(bank.axis[SpeedForward].Out==-5&&bank.axis[SpeedRight].Out==5);
+    for(int i=0;i<40;++i) PID_Horizontal(&bank,96,-96,1,3);
+    CHECK(bank.axis[SpeedForward].Out==-3&&bank.axis[SpeedRight].Out==3);
+    PID_Horizontal(&bank,1000,-1000,1,3);
+    CHECK(bank.axis[SpeedForward].Out==-3&&bank.axis[SpeedRight].Out==3);
+}
+static void adaptive_trim() {
+    ControlBank bank;
+    float gains[3*LoopCount]={0};
+    gains[3*RateRoll]=.15f;
+    gains[3*RateRoll+1]=.2f;
+    gains[3*SpeedRight]=.015f;
+    gains[3*SpeedRight+1]=.001f;
+    PID_Configure(&bank,gains);
+    PID_t& rate=bank.axis[RateRoll];
+    int16_t motor[4];
+    // A 0.2% correction survives integer PWM. Quantization alone cannot erase it.
+    rate.Integral=.2f;
+    float delivered=0;
+    for(int i=0;i<100;++i) {
+        PID_Rates(&bank,0,0,0,60,motor);
+        delivered+=g9::quad_axes(motor).x;
+    }
+    CHECK(fabsf(delivered-20)<.51f&&rate.Integral==.2f);
+    for(int i=0;i<500;++i) PID_Rates(&bank,10,0,0,60,motor);
+    CHECK(fabsf(rate.Integral+1.8f)<.01f);
+    for(int i=0;i<1100;++i) PID_Rates(&bank,10,0,0,60,motor);
+    CHECK(rate.Integral==-6);
+    for(int i=0;i<3100;++i) PID_Rates(&bank,-10,0,0,60,motor);
+    CHECK(rate.Integral==6);
+    PID_ResetBank(&bank,0);
+    CHECK(rate.Integral==0&&bank.remainder[0]==0&&!bank.clipped);
+    for(int i=0;i<100;++i) PID_Rates(&bank,3,0,0,20,motor);
+    CHECK(rate.Integral==0);
+    PID_Rates(&bank,-500,0,0,80,motor);
+    CHECK(bank.clipped&&motor[0]==100&&motor[2]==100&&bank.remainder[0]==0);
+    CHECK(rate.Integral<0&&rate.Integral>=-6);
+    PID_ResetBank(&bank,0);
+    PID_t& speed=bank.axis[SpeedRight];
+    float last=0;
+    for(int i=0;i<500;++i) {
+        PID_Horizontal(&bank,0,40,1,3);
+        CHECK(fabsf(speed.Out-last)<=ManualTiltRate*.008f+.00001f);
+        if(!i)CHECK(fabsf(speed.Out+ManualTiltRate*.008f)<.00001f);
+        last=speed.Out;
+    }
+    CHECK(speed.Integral==-1.5f&&speed.Out<0&&speed.Out>=-3);
+    for(int i=0;i<100;++i) PID_Horizontal(&bank,0,-80,0,3);
+    CHECK(speed.Integral==-1.5f&&bank.applied_ki[1]==0);
+    bank.clipped=1;
+    PID_Horizontal(&bank,0,-40,1,3);
+    CHECK(speed.Integral==-1.5f);
+    bank.clipped=0;
+    for(int i=0;i<600;++i) PID_Horizontal(&bank,0,-60,1,1.5f);
+    CHECK(speed.Integral>0&&speed.Out<=1.5f);
+    PID_Horizontal(&bank,0,NAN,1,3);
+    CHECK(!speed.Primed&&speed.Out==0&&speed.Integral==0);
+}
+
+static void launch_trim() {
+    ControlBank bank;
+    int16_t pwm[4];
+    float gains[3*LoopCount]={.055f,.04f,.0012f,.04f,.07f,.0016f};
+    PID_Configure(&bank,gains);
+    PID_BeginLaunch(&bank);
+    PID_Rates(&bank,2,2,0,0,pwm);
+    CHECK(bank.clipped&&bank.launch&&bank.trim_travel==0);
+    for(int i=0;i<100;i++)PID_Rates(&bank,10,10,0,60,pwm);
+    CHECK(bank.launch&&bank.axis[RateRoll].Integral<-1);
+    float custom=bank.axis[RatePitch].Integral;
+    PID_EndLaunch(&bank);
+    CHECK(bank.axis[RatePitch].Integral==custom&&custom<0);
+    CHECK(bank.axis[RateRoll].Integral<0&&bank.axis[RateRoll].Integral>-1);
+    PID_ResetBank(&bank,0);
+    PID_BeginLaunch(&bank);
+    for(int i=0;i<800;i++)PID_Rates(&bank,(i/50)%2?10:-10,0,0,60,pwm);
+    CHECK(!bank.launch&&bank.trim_travel>=6);
+    float after=bank.axis[RateRoll].Integral;
+    for(int i=0;i<100;i++)PID_Rates(&bank,10,0,0,60,pwm);
+    CHECK(fabsf(bank.axis[RateRoll].Integral-after+.08f)<.001f);
+    PID_ResetBank(&bank,0);
+    CHECK(!bank.launch&&bank.trim_travel==0&&bank.trim[0]==0);
+}
+static void mission_heading() {
+    // History older than three seconds must not displace the launch axis.
+    // The 75 samples straddle +/-pi and end one degree past the mean.
+    FC_Init();
+    FC_SeedAttitude(0,0,1,g9::pi-0.02f);
+    for(unsigned t=8;t<=4008;t+=8) {
+        CHECK(FC_Attitude(0,0,1,0,0,t<=1008?0:.013333333f,.008f));
+        CHECK(FC_BoardPredict(0,0,1,t,1));
+        if(t%40==0)CHECK(FC_Range(1,t));
+    }
+    FC_Refresh(4008);
+    CHECK(!FC_StartMission(4008,1)&&FC_State.yaw < -3);
+    CHECK(FC_StartMission(4008,0));
+    CHECK(fabsf(FC_State.yaw-.01973f)<.0006f&&FC_State.yaw_target==0);
+    CHECK(!FC_MagneticRaw(640,503,-201,.04f));
+    CHECK(FC_BoardPredict(-.1f,0,1,4016,0));
+    FC_Refresh(4016);
+    CHECK(FC_State.vx>.007f&&fabsf(FC_State.vy)<.0003f&&FC_State.x>0);
+    FC_StopMission();
+    for(int calibrated=0;calibrated<2;++calibrated){
+        FC_Init();
+        CHECK(FC_SetParameter(11,float(calibrated))&&FC_ApplyParameters());
+        FC_SeedAttitude(0,0,1,g9::pi/2);
+        for(unsigned t=8;t<=1600;t+=8) {
+            if(t%40==0)CHECK(FC_Range(1,t));
+            CHECK(FC_BoardPredict(0,0,1,t,1));
+            FC_Flow(0,0,100,63,0,100,.008f,0,0,0,t);
+            FC_Refresh(t);
+        }
+        CHECK(FC_StartMission(1600,0)&&fabsf(FC_State.yaw)<1.e-4f);
+        FC_MissionTick(1600,.008f,0,0,1);
+        CHECK(FC_State.mission_state==FC_TRACK&&FC_State.command_forward>0);
+        for(int k=0;k<25;k++)CHECK(!FC_MagneticRaw(800,0,100,.04f));
+        CHECK(!FC_MagneticRaw(100,20,10,.04f));
+        CHECK(!FC_MagneticRaw(0,800,100,.04f));
+        CHECK(!FC_MagneticRaw(800,0,100,.5f));
+        for(int k=0;k<10;k++)CHECK(FC_Attitude(0,0,1,0,0,1,.004f));
+        float before=FC_State.yaw;
+        CHECK(FC_MagneticRaw(800,0,100,.04f));
+        CHECK(FC_State.yaw<before&&FC_State.yaw>before-.0001f);
+        for(int k=0;k<3000;k++)FC_MagneticRaw(800,0,100,.04f);
+        CHECK(fabsf(FC_State.yaw-(before-g9::pi/180))<.0005f);
+        CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
+        CHECK(fabsf(FC_State.yaw-(before-g9::pi/180))<.0005f);
+        CHECK(fabsf(FC_State.roll)+fabsf(FC_State.pitch)<.0001f);
+        for(unsigned t=1608;t<=1920;t+=8) {
+            if(t%40==0)CHECK(FC_Range(1,t));
+            CHECK(FC_BoardPredict(0,0,1,t,0));
+            CHECK(FC_Flow(-1,0,100,63,128,100,.008f,0,0,0,t));
+            FC_Refresh(t);
+        }
+        CHECK(FC_State.vx>.15f&&fabsf(FC_State.vy)<.02f&&FC_State.x>.02f);
+        FC_StopMission();
+    }
 }
 static void default_course() {
     FC_Init();
     FC_Plan_t plan;
     FC_GetPlan(&plan);
     CHECK(plan.count==4);
+    CHECK(plan.arrival_radius==.25f&&plan.arrival_speed==.12f&&plan.dwell==2);
+    plan.arrival_radius=.23f;plan.arrival_speed=.08f;plan.dwell=1.5f;
+    CHECK(FC_SetPlan(&plan));plan.arrival_speed=0;CHECK(!FC_SetPlan(&plan));
+    FC_GetPlan(&plan);
+    CHECK(plan.arrival_radius==.23f&&plan.arrival_speed==.08f&&plan.dwell==1.5f);
     CHECK(plan.waypoint[0][0]==5 && plan.waypoint[0][1]==0);
     CHECK(plan.waypoint[1][0]==5 && plan.waypoint[1][1]==3.5f);
     CHECK(plan.waypoint[2][0]==0 && plan.waypoint[2][1]==3.5f);
     CHECK(plan.waypoint[3][0]==0 && plan.waypoint[3][1]==0);
 }
 int main() {
+    mission_heading();
     default_course();
-    test_control_bank();
+    test_control_bank();adaptive_trim();launch_trim();
     mounted_optics();
-    flow_model();gyro_pipeline();
-    flow_trust();stop_without_fix();flow_quality();flow_frame_invariance();flow_rotating_basis();
+    flow_model();gyro_pipeline();flow_innovation_recovery();
+    challenging_surface();flow_trust();stop_without_fix();flow_quality();flow_frame_invariance();flow_rotating_basis();
     FC_Init();FC_SeedAttitude(0,0,1,0);
     CHECK(!FC_StartMission(0,0));
     for(unsigned ms=8;ms<=2000;ms+=8) {
         CHECK(FC_Attitude(0,0,1,0,0,0,.004f));CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
         CHECK(FC_Predict(0,0,1,.008f));
         if(ms%40==0)CHECK(FC_Range(.477f,ms));
-        if(ms>40)CHECK(FC_Flow(0,0,100,0x3f,0,100,.008f,0,0,0,ms));
+        if(ms>40)CHECK(!!FC_Flow(0,0,100,0x3f,0,100,.008f,0,0,0,ms)==(ms>1048));
         if(ms%32==0)CHECK(FC_Barometer(0,ms));
         FC_Refresh(ms);
     }
     CHECK(FC_State.horizontal_valid&&FC_State.vertical_valid);
     CHECK(fabsf(FC_State.height-.477f)<.01f);
     CHECK(!FC_StartMission(2000,1));CHECK(FC_StartMission(2000,0));
-    FC_MissionTick(2008,.008f,0,0);CHECK(FC_State.mission_active);
+    FC_MissionTick(2008,.008f,0,0,1);CHECK(FC_State.mission_active);
     FC_StopMission();CHECK(!FC_State.mission_active);CHECK(FC_State.command_climb==0);
     FC_Refresh(2500);CHECK(!FC_State.horizontal_valid&&!FC_State.vertical_valid);
     CHECK(!FC_StartMission(2500,0));

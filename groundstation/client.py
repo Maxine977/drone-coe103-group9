@@ -9,6 +9,7 @@ from enum import IntEnum
 import math
 import secrets
 import struct
+from dataclasses import replace
 import threading
 import time
 from .protocol import (Frame, wire_frame, StreamDecoder, REQUEST, RESULT, TELEMETRY, HELLO, POLL,
@@ -54,6 +55,7 @@ class Client:
         self.sent=0; self.retries=0; self.unmatched=0; self.last_received=None
         self.recording_error=None
         self.parameter_count=None
+        self.firmware_version=None
 
     def _next(self, channel):
         key = channel+'_seq'; v = (getattr(self,key)+1)&0xffff; setattr(self,key,v); return v
@@ -150,10 +152,11 @@ class Client:
             if len(r.payload)!=8 or r.payload[1]!=1: raise ValueError('Incompatible Hello response')
             if r.payload[3] not in (83,87): raise ValueError('Unsupported firmware parameter catalogue')
             self.parameter_count=r.payload[3]
-            self.capabilities=struct.unpack_from('<I',r.payload,4)[0]
+            self.capabilities,release=struct.unpack_from('<HH',r.payload,4)
+            self.firmware_version=f'{release>>12}.{release>>8&15}.{release&255}' if release else None
             self.owner=r.payload[0]==Result.OK
             return dict(owner=self.owner,version=r.payload[1],max_waypoints=r.payload[2],parameters=r.payload[3],
-                        capabilities=self.capabilities)
+                        capabilities=self.capabilities,firmware_version=self.firmware_version)
 
     def synchronize(self, samples=3):
         if not 1<=samples<=10: raise ValueError('Clock sync requires 1..10 samples')
@@ -260,11 +263,16 @@ class Client:
                 if not math.isclose(actual,value,rel_tol=2e-6,abs_tol=1e-8):raise ValueError(f'Calibration readback mismatch for {id_}')
         return dict(kind=report['kind'],staged=len(patch),applied=False,activation='disabled')
 
+    def _fixed_arrival(self):
+        if self.firmware_version and tuple(map(int,self.firmware_version.split('.'))) < (1,0,16):
+            return (.4 if self.firmware_version=='1.0.15' else .15,.05)
+        return None
+
     def read_mission(self):
         with self.lock:
             r=self._check(self.query(PLAN_READ,b'\xff'))
-            if len(r.payload)!=17: raise ValueError('Malformed mission header')
-            header=r.payload[1:15]; checksum=struct.unpack_from('<H',r.payload,15)[0]
+            if len(r.payload) not in (17,18): raise ValueError('Malformed mission header')
+            header=r.payload[1:-2]; checksum=struct.unpack_from('<H',r.payload,-2)[0]
             if not 1<=header[0]<=16: raise ValueError('Invalid mission count')
             points=[]
             for index in range(header[0]):
@@ -273,12 +281,20 @@ class Client:
                 points.append(p.payload[1:])
             plan=Mission.from_wire(header,points)
             if plan.checksum()!=checksum: raise ValueError('Mission changed during readback or CRC mismatch')
+            fixed=self._fixed_arrival()
+            if fixed:
+                # Older firmware hard-coded the tolerances outside the plan.
+                plan=replace(plan,arrival_radius=fixed[0],arrival_speed=fixed[1])
             return plan
 
     def upload_mission(self, plan: Mission):
         with self.lock:
             # Validate quantized values too, before changing the staging bank.
-            header=plan.header(); points=[plan.point(i) for i in range(len(plan.waypoints))]
+            fixed=self._fixed_arrival()
+            if fixed and (plan.arrival_radius,plan.arrival_speed)!=fixed:
+                raise ValueError('修改到点偏差或速度需要飞控固件 1.0.16 或更高版本')
+            wire_plan=replace(plan,arrival_radius=.4,arrival_speed=.1) if fixed else plan
+            header=wire_plan.header(); points=[plan.point(i) for i in range(len(plan.waypoints))]
             canonical=Mission.from_wire(header,points); checksum=canonical.checksum()
             if canonical.speed>self.read_parameter(2)+1e-5 or canonical.acceleration>self.read_parameter(3)+1e-5:
                 raise ValueError('Mission exceeds active speed/acceleration limits')
@@ -287,6 +303,8 @@ class Client:
             r=self.mutate(PLAN_COMMIT,struct.pack('<H',checksum))
             if len(r.payload)!=3 or struct.unpack_from('<H',r.payload,1)[0]!=checksum: raise ValueError('Commit CRC mismatch')
             actual=self.read_mission()
+            if fixed:
+                canonical=replace(canonical,arrival_radius=fixed[0],arrival_speed=fixed[1])
             if actual.canonical()!=canonical.canonical(): raise ValueError('Committed mission readback mismatch')
             return actual
 

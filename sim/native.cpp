@@ -49,7 +49,7 @@ static uint8_t Flight_ProtocolCommand(uint8_t command,uint16_t sequence) {
         if(!FC_StartMission(nowMs,0)){FC_PressureMode(0,0);return Denied;}
         runState=2;return Ok;
     case CancelMission:FC_StopMission();return Ok;
-    case Land: return runState==2&&FC_Land(nowMs)?Ok:Denied;
+    case Land: return runState==2&&FC_Land(nowMs,FC_State.horizontal_valid)?Ok:Denied;
     case ApplyParameters:
         if(runState||saving||!FC_ApplyParameters())return Denied;
         FC_ResetEstimator();FC_SeedAttitude(0,0,1,0);return Ok;
@@ -108,7 +108,7 @@ static void tick() {
         else FC_FlowGap();
     } else FC_FlowGap();
     FC_Refresh(nowMs);
-    if(runState==2&&FC_State.mission_active)FC_MissionTick(nowMs,dt,0,(faults&16U)?1:0);
+    if(runState==2&&FC_State.mission_active)FC_MissionTick(nowMs,dt,0,(faults&16U)?1:0,FC_State.horizontal_valid);
     if(FC_State.stop_motors){runState=0;FC_PressureMode(0,0);}
 }
 API void Sim_Reset() {

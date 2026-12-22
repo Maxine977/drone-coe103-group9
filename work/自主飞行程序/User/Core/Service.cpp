@@ -129,7 +129,7 @@ bool Service::end_ext (uint32_t token, bool accepted, Frame& r, uint32_t now) {
     return true;
 }
 
-void Service::pack_head (const MissionPlan& p, uint8_t b[14]) {
+uint8_t Service::pack_head (const MissionPlan& p, uint8_t b[15]) {
     b[0] = p.count;
     b[1] = 0;
     put16 (b + 2, uint16_t (p.cruise_z * 1000 + .5f));
@@ -138,6 +138,14 @@ void Service::pack_head (const MissionPlan& p, uint8_t b[14]) {
     put16 (b + 8, uint16_t (p.dwell_sec * 1000 + .5f));
     put16 (b + 10, uint16_t (p.fence * 100 + .5f));
     put16 (b + 12, uint16_t (p.timeout + .5f));
+    // A 15-byte header, status and CRC exactly fill an 18-byte reply.
+    // The legacy short header always means 40 cm and 10 cm/s.
+    uint8_t radius = uint8_t (p.arrival_radius * 100 + .5f);
+    uint8_t speed = uint8_t (p.arrival_speed * 100 + .5f);
+    if (radius == 40 && speed == 10) return 14;
+    b[1] = radius;
+    b[14] = speed;
+    return 15;
 }
 
 void Service::pack_point (const MissionPlan& p, uint8_t i, uint8_t b[11]) {
@@ -149,9 +157,9 @@ void Service::pack_point (const MissionPlan& p, uint8_t i, uint8_t b[11]) {
 }
 
 uint16_t Service::plan_crc (const MissionPlan& p) {
-    uint8_t b[14];
-    pack_head (p, b);
-    uint16_t crc = crc16 (b, 14);
+    uint8_t b[15];
+    uint8_t size = pack_head (p, b);
+    uint16_t crc = crc16 (b, size);
     for (uint8_t i = 0; i < p.count; ++i) {
         pack_point (p, i, b);
         crc = crc16 (b, 11, crc);
@@ -177,7 +185,8 @@ bool Service::handle (const Frame& q, Frame& r, const ServiceHooks& app, uint32_
         r.payload[1] = Version;
         r.payload[2] = MissionPlan::Capacity;
         r.payload[3] = Configuration::Count;
-        put32 (r.payload + 4, app.caps);
+        put16 (r.payload + 4, uint16_t (app.caps));
+        put16 (r.payload + 6, FirmwareVersion);
         return true;
     }
 
@@ -223,9 +232,9 @@ bool Service::handle (const Frame& q, Frame& r, const ServiceHooks& app, uint32_
         if (!app.read_plan (app.context, p)) return true;
         r.payload[0] = Ok;
         if (q.payload[0] == 0xff) {
-            r.length = 17;
-            pack_head (p, r.payload + 1);
-            put16 (r.payload + 15, plan_crc (p));
+            uint8_t size = pack_head (p, r.payload + 1);
+            r.length = uint8_t (size + 3);
+            put16 (r.payload + 1 + size, plan_crc (p));
         } else if (q.payload[0] < p.count) {
             r.length = 12;
             pack_point (p, q.payload[0], r.payload + 1);
@@ -305,10 +314,16 @@ ResultCode Service::process (const Frame& q, Frame& r, const ServiceHooks& app, 
     if (q.type != PlanBegin && q.type != PlanPoint && q.type != PlanCommit) return Invalid;
     if (!stopped) return Denied;
     if (q.type == PlanBegin) {
-        if (q.length != 14 || q.payload[0] == 0 || q.payload[0] > MissionPlan::Capacity ||
-            q.payload[1] != 0)
-            return Invalid;
         MissionPlan p;
+        if (q.length == 15) {
+            p.arrival_radius = float (q.payload[1]) / 100.f;
+            p.arrival_speed = float (q.payload[14]) / 100.f;
+            if (q.payload[1] == 40 && q.payload[14] == 10) return Invalid;
+        } else {
+            if (q.length != 14 || q.payload[1] != 0) return Invalid;
+            p.arrival_radius = .4f;
+            p.arrival_speed = .1f;
+        }
         p.count = q.payload[0];
         p.cruise_z = float (get16 (q.payload + 2)) * .001f;
         p.limits.speed = float (get16 (q.payload + 4)) * .001f;
@@ -316,9 +331,7 @@ ResultCode Service::process (const Frame& q, Frame& r, const ServiceHooks& app, 
         p.dwell_sec = float (get16 (q.payload + 8)) * .001f;
         p.fence = float (get16 (q.payload + 10)) * .01f;
         p.timeout = float (get16 (q.payload + 12));
-        if (!p.limits.valid () || p.cruise_z < .15f || p.cruise_z > 2 || p.dwell_sec < .5f ||
-            p.dwell_sec > 10 || p.fence < .5f || p.fence > 10 || p.timeout < 10 || p.timeout > 900)
-            return Invalid;
+        if (!p.valid_header ()) return Invalid;
         staged = p;
         received = 0;
         start_ms = now;

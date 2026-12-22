@@ -74,8 +74,17 @@ void SensorHub_Init(void) {
     Sensors.mag_ready=SensorBus_Read(0xf8,0,&id,1)&&id==0x90 && status_wait(0xf8,0x09,0x18,0x18) &&
         SensorBus_Configure(0xf8,0x0a,0,0xfb) && SensorBus_Configure(0xf8,0x0b,0x40,0xff) &&
         SensorBus_Configure(0xf8,0x0a,1,0xfb);
+    Sensors.flow_ready=PAA3905_IsReady();
+    Sensors.flow_boot=PAA3905_ProbeFault();
+    /* Probe only at boot, before TIM1 starts. No sensor writes until ID matches. */
+    for(unsigned attempt=0;attempt<3;++attempt) {
+        if(VL53L1X_GetSensorId(0x52,&range_id)==0 && range_id==0xeaccU) break;
+        Sensors.range_boot=1;
+        if(attempt==2) return;
+        Delay_ms(40);
+    }
     /* Long range mode requires at least 33 ms (datasheet p11); 20 ms is short-only. */
-    if(VL53L1X_GetSensorId(0x52,&range_id)==0 && range_id==0xeaccU && VL53L1X_SensorInit(0x52)==0) {
+    if(VL53L1X_SensorInit(0x52)==0) {
         uint16_t mode=0,budget=0,period=0;
         int status=VL53L1X_StopRanging(0x52);
         status|=VL53L1X_SetDistanceMode(0x52,2);
@@ -87,8 +96,8 @@ void SensorHub_Init(void) {
         status|=VL53L1X_ClearInterrupt(0x52);
         status|=VL53L1X_StartRanging(0x52);
         Sensors.range_ready=(status==0&&mode==2&&budget==33&&period>=39&&period<=41);
-    }
-    Sensors.flow_ready=PAA3905_IsReady();
+        if(!Sensors.range_ready) Sensors.range_boot=3;
+    } else Sensors.range_boot=2;
 }
 uint8_t SensorHub_Imu(uint32_t now) {
     uint8_t s,d[12];
@@ -122,7 +131,7 @@ uint8_t SensorHub_Mag(uint32_t now) {
     Sensors.mx=signed_le(d);Sensors.my=signed_le(d+2);Sensors.mz=signed_le(d+4);
     Sensors.mag_ms=now;Sensors.sample_seen|=16U;return 1;
 }
-uint8_t SensorHub_Range(uint32_t now, uint16_t *mm, uint8_t *status) {
+uint8_t SensorHub_Range(uint32_t now, uint16_t *mm, uint8_t *status, uint16_t *sigma_q2) {
     uint8_t ready=0;
     VL53L1X_Result_t result;
     (void)now;
@@ -130,6 +139,7 @@ uint8_t SensorHub_Range(uint32_t now, uint16_t *mm, uint8_t *status) {
     if(VL53L1X_CheckForDataReady(0x52,&ready)!=0) return RangeFault;
     if(!ready) return RangeNone;
     if(VL53L1X_GetResult(0x52,&result)!=0 || VL53L1X_ClearInterrupt(0x52)!=0) return RangeFault;
+    *sigma_q2=result.SigmaQ2;
     *status=result.Status;
     *mm=result.Distance;
     return result.Status ? RangeInvalid : RangeOk;

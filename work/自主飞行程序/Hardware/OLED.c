@@ -579,7 +579,15 @@ void OLED_ShowChar(int16_t X, int16_t Y, char Char, uint8_t FontSize)
 	if (FontSize == OLED_8X16)		//字体为宽8像素，高16像素
 	{
 		/*将ASCII字模库OLED_F8x16的指定数据以8*16的图像格式显示*/
+#if G9_COMPACT_NAV || G9_DELAYED_NAV
+        /* The flight status screen uses space, + through :, A through Y and m. */
+        unsigned index = Char >= '+' && Char <= ':' ? Char - '+' + 1 :
+                         Char >= 'A' && Char <= 'Y' ? Char - 'A' + 17 :
+                         Char == 'm' ? 42 : 0;
+        OLED_ShowImage(X, Y, 8, 16, OLED_F8x16[index]);
+#else
 		OLED_ShowImage(X, Y, 8, 16, OLED_F8x16[Char - ' ']);
+#endif
 	}
 	else if(FontSize == OLED_6X8)	//字体为宽6像素，高8像素
 	{

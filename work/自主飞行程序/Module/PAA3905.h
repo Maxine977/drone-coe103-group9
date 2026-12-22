@@ -9,6 +9,7 @@ void PAA3905_Init(void);
 uint8_t PAA3905_GetID(void);
 uint8_t PAA3905_IsReady(void);
 uint8_t PAA3905_InitFault(void);
+uint8_t PAA3905_ProbeFault(void);
 void PAA3905_GetData(int16_t *DeltaX, int16_t *DeltaY);
 void PAA3905_BurstGet(int16_t *DeltaX, int16_t *DeltaY, uint8_t *Squal, uint32_t *Shutter, uint8_t *Observation);
 

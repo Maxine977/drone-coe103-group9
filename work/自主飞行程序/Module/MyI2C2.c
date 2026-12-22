@@ -26,9 +26,9 @@ void MyI2C2_Init(void)
 	GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_OD;
 	GPIO_InitStructure.GPIO_Pin = GPIO_Pin_10 | GPIO_Pin_11;
 	GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-	GPIO_Init(GPIOB, &GPIO_InitStructure);
-	
+	/* Release both open-drain lines before enabling their outputs. */
 	GPIO_SetBits(GPIOB, GPIO_Pin_10 | GPIO_Pin_11);
+	GPIO_Init(GPIOB, &GPIO_InitStructure);
 }
 
 void MyI2C2_Start(void)

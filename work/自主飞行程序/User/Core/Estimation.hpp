@@ -53,6 +53,7 @@ struct Navigation {
     bool baro_adj, lifted, pressure_first;
     float clearance, floor_offset;
     void pressure_mode (bool enabled, float reference);
+    void start_on_pad (float reference);
     uint32_t rej_flow, rej_range, rej_ext;
 
     Navigation () { reset (); }

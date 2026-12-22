@@ -28,11 +28,42 @@ class ClientIntegration(unittest.TestCase):
         self.assertTrue(self.client.hello()['owner']); self.client.synchronize()
     def tearDown(self): self.client.close()
 
-    def test_default_course_short_side_is_three_point_five_metres(self):
-        expected=((5,0,.477),(5,3.5,.477),(0,3.5,.477),(0,0,.477))
-        self.assertEqual(Mission().waypoints,expected)
+    def test_default_course_matches_firmware_and_example(self):
+        expected=((5,0,1),(5,3.5,1),(0,3.5,1),(0,0,1))
+        plan=Mission()
+        self.assertEqual((plan.waypoints,plan.cruise_height,plan.speed),(expected,1,.4))
+        self.assertEqual((plan.arrival_radius,plan.arrival_speed,plan.dwell),(.25,.12,2))
+        self.assertEqual(self.client.read_mission().canonical(),plan.canonical())
         example=Path(__file__).resolve().parents[1]/'examples/indoor-5x3.5.json'
-        self.assertEqual(Mission.from_dict(json.loads(example.read_text(encoding='utf8'))).waypoints,expected)
+        self.assertEqual(Mission.from_dict(json.loads(example.read_text(encoding='utf8'))).canonical(),plan.canonical())
+
+    def test_arrival_settings_roundtrip_and_replace(self):
+        for radius,speed,dwell in [(.18,.08,1.25),(1,.4,10),(.01,.01,.5),(.4,.1,3),(.3,.1,3),(.25,.12,2)]:
+            plan=Mission(arrival_radius=radius,arrival_speed=speed,dwell=dwell)
+            self.assertEqual(self.client.upload_mission(plan),plan)
+            self.assertEqual(self.client.read_mission(),plan)
+        old=Mission.from_dict(dict(waypoints=[[1,0,1]],dwell=2))
+        self.assertEqual((old.arrival_radius,old.arrival_speed,old.dwell),(.25,.12,2))
+        for options in (dict(arrival_radius=0),dict(arrival_radius=1.01),dict(arrival_speed=.41),
+                        dict(arrival_radius=.125),dict(arrival_speed=math.nan),dict(dwell=0)):
+            with self.assertRaises(ValueError):
+                self.client.upload_mission(Mission(**options))
+        self.assertEqual(self.client.read_mission(),Mission())
+
+    def test_fixed_arrival_firmware_keeps_legacy_plan(self):
+        self.client.firmware_version='1.0.15'
+        plan=self.client.read_mission()
+        self.assertEqual((plan.arrival_radius,plan.arrival_speed),(.4,.05))
+        self.assertEqual(self.client.upload_mission(plan),plan)
+        with self.assertRaises(ValueError):
+            self.client.upload_mission(Mission(arrival_radius=.25))
+
+    def test_speed_cap_applies_before_wire_rounding(self):
+        plan=Mission(speed=.25,cruise_height=.8)
+        self.assertEqual(self.client.upload_mission(plan).canonical(),plan.canonical())
+        with self.assertRaises(ValueError):
+            self.client.upload_mission(Mission(speed=.4001))
+        self.assertEqual(self.client.read_mission().canonical(),plan.canonical())
 
     def test_push_is_separate_from_reply_and_does_not_claim_control(self):
         from groundstation.protocol import STREAM, Frame
@@ -93,11 +124,13 @@ class ClientIntegration(unittest.TestCase):
         def legacy_hello(kind,payload=b''):
             response=original(kind,payload)
             if kind==HELLO:
-                data=bytearray(response.payload);data[3]=83
+                data=bytearray(response.payload);data[3]=83;data[6:8]=b'\0\0'
                 return Frame(response.kind,response.type,response.sequence,response.time_ms,response.session,bytes(data))
             return response
         self.client.query=legacy_hello
+        self.assertIsNotNone(self.client.firmware_version)
         self.assertEqual(self.client.hello()['parameters'],83)
+        self.assertIsNone(self.client.firmware_version)
         self.assertEqual(len(self.client.parameter_catalog()),83)
         self.transport.writes.clear()
         for id_ in (21,22,23,24):
@@ -200,7 +233,13 @@ class ClientIntegration(unittest.TestCase):
     def test_monitor_cannot_take_over_airborne(self):
         self.client.command(Command.ARM)
         observer=Client(self.transport,session=43,timeout=.002,clock=self.client.clock)
-        self.assertFalse(observer.hello()['owner']); self.assertEqual(observer.poll(32)['values']['run_state'],1)
+        reply=observer.hello()
+        self.assertFalse(reply['owner'])
+        self.assertEqual(reply['version'],1)
+        self.assertRegex(reply['firmware_version'],r'^\d+\.\d+\.\d+$')
+        self.assertEqual(reply['firmware_version'],self.client.firmware_version)
+        self.assertTrue(reply['capabilities']&0x1000)
+        self.assertEqual(observer.poll(32)['values']['run_state'],1)
         with self.assertRaises(RuntimeError): observer.command(Command.START)
         self.client.command(Command.STOP)
         self.assertTrue(observer.hello()['owner'])

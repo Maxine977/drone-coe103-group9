@@ -101,7 +101,8 @@ uint8_t SensorHub_Imu(uint32_t now){
     Sensors.gx=quantize(observation[4]*RAD_TO_DEG*16);Sensors.gy=quantize(observation[3]*RAD_TO_DEG*16);Sensors.gz=quantize(-observation[5]*RAD_TO_DEG*16);
     Sensors.imu_ms=now;Sensors.sample_seen|=1U;return 1;
 }
-uint8_t SensorHub_Range(uint32_t now,uint16_t *mm,uint8_t *status){
+uint8_t SensorHub_Range(uint32_t now,uint16_t *mm,uint8_t *status,uint16_t *sigma_q2){
+    *sigma_q2=8; /* 2 mm model measurement uncertainty */
     if(disabled&2U || now-Sensors.range_ms<40U)return 0;
     if(!(observation[6]>=0 && observation[6]<=65)) return RangeInvalid;
     *mm=(uint16_t)(observation[6]*1000+.5f);*status=0;return RangeOk;

@@ -243,6 +243,17 @@ if(UNIX)
 endif()
 add_test(NAME oled_bounded_format_and_bus_slices COMMAND test_oled)
 
+set(REMOTE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/work/遥控器程序")
+set(REMOTE "${CMAKE_CURRENT_BINARY_DIR}/inputs/remote")
+file(GLOB remote_inputs CONFIGURE_DEPENDS "${REMOTE_SOURCE}/Hardware/*.h" "${REMOTE_SOURCE}/System/*.h")
+foreach(source IN ITEMS "${REMOTE_SOURCE}/User/main.c" "${REMOTE_SOURCE}/Hardware/Key.c" ${remote_inputs})
+    get_filename_component(name "${source}" NAME)
+    configure_file("${source}" "${REMOTE}/${name}" COPYONLY)
+endforeach()
+add_executable(test_remote tests/test_remote.c)
+target_include_directories(test_remote PRIVATE tests/driver_stubs "${REMOTE}" "${FLIGHT}/User")
+add_test(NAME remote_emergency_stop_retry COMMAND test_remote)
+
 # GCC 13.2 and 15.2 on MinGW can crash during LTO tree DSE in
 # binds_to_current_def_p. Keep LTO, but use one partition for these links.
 if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_INTERPROCEDURAL_OPTIMIZATION

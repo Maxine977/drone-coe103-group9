@@ -19,7 +19,8 @@ static Vec3 prep_rate;
 static uint32_t prep_ms;
 static uint16_t prep_lag;
 static bool prep_ok;
-static uint32_t lost_flow, lost_win, work_rej[3];
+static uint32_t lost_flow, lost_win, work_rej[3], fused_flow;
+static FlowConfidence confidence;
 static uint16_t prepared;
 #if G9_SYNCHRONOUS_DELAYED
 static DelayedHorizontal delayed;
@@ -66,6 +67,47 @@ static Configuration cfg, next_cfg;
 static uint32_t cfg_rev;
 FC_State_t FC_State;
 
+// Keep the estimator and its delayed histories in the same inertial axes.
+// Express the published trajectory and the mission in the launch frame.
+static float inertial_yaw, field_zero, field_cos, field_sin;
+static Vec3 pivot;
+
+static Vec3 field_axes (const Vec3& v) {
+    return Vec3 (field_cos * v.x + field_sin * v.y, field_cos * v.y - field_sin * v.x, v.z);
+}
+
+static struct {
+    enum { Count = 75 };
+    float x[Count], y[Count], sx, sy;
+    uint32_t last;
+    unsigned head, n;
+} pad;
+
+static void pad_sample (uint32_t now, bool stopped) {
+    uint32_t age = now - pad.last;
+    if (!stopped || age > 40) pad.n = 0;
+    if (!stopped || (pad.n && age < 40)) return;
+    if (!pad.n) {
+        pad.sx = pad.sy = 0;
+        pad.head = 0;
+    }
+    unsigned j = pad.head;
+    if (pad.n == pad.Count) {
+        pad.sx -= pad.x[j];
+        pad.sy -= pad.y[j];
+    } else ++pad.n;
+    sin_cos (inertial_yaw, pad.y[j], pad.x[j]);
+    pad.sx += pad.x[j];
+    pad.sy += pad.y[j];
+    pad.head = j + 1 == pad.Count ? 0 : j + 1;
+    pad.last = now;
+}
+
+static struct {
+    float angle, norm, correction;
+    unsigned n;
+} compass;
+
 static bool worker_on () {
 #if G9_DELAYED_NAV
     return true;
@@ -86,7 +128,7 @@ static bool valid_xy (uint32_t now) {
 #if G9_SYNCHRONOUS_DELAYED
     if (lag_on) return delayed.valid_xy (now);
 #endif
-    return !lag_on && nav.valid_xy (now);
+    return !lag_on && confidence.ready () && nav.valid_xy (now);
 }
 #if G9_SYNCHRONOUS_DELAYED
 static void sync_xy () {
@@ -96,19 +138,28 @@ static void sync_xy () {
     nav.flow_ms = delayed.flow_read_ms ();
 }
 #endif
-static MissionInput input (uint32_t now) {
+static MissionInput input (uint32_t now, bool launching = false) {
     MissionInput i;
     if (worker_on ()) {
         read_nav (now);
         i.position = nav_pub.position;
         i.velocity = nav_pub.velocity;
         i.valid_xy = nav_pub.valid_xy != 0;
+        i.flow_streak = nav_pub.flow_streak;
         i.valid_z = nav_pub.valid_z != 0;
     } else {
         i.position = nav.position ();
         i.velocity = nav.velocity ();
         i.valid_xy = valid_xy (now);
+        i.flow_streak = confidence.streak ();
+#if G9_SYNCHRONOUS_DELAYED
+        if (lag_on) i.flow_streak = delayed.flow_streak ();
+#endif
         i.valid_z = nav.valid_z (now);
+    }
+    if (!launching && field_zero != 0) {
+        i.position = pivot + field_axes (i.position - pivot);
+        i.velocity = field_axes (i.velocity);
     }
     i.yaw = FC_State.yaw;
     i.ground_start = true;
@@ -130,6 +181,8 @@ void FC_Init (void) {
 }
 
 void FC_ResetEstimator (void) {
+    inertial_yaw = field_zero = 0;
+    pad.n = compass.n = 0;
     pressure_first = false;
     att.reset (Vec3 (0, 0, 1));
     nav.reset ();
@@ -138,7 +191,8 @@ void FC_ResetEstimator (void) {
     flow_geom.reset ();
     prep_ok = false;
     prepared = 0;
-    lost_flow = lost_win = 0;
+    confidence.reset ();
+    fused_flow = lost_flow = lost_win = 0;
     memset (work_rej, 0, sizeof (work_rej));
     mission.reset ();
 
@@ -159,16 +213,19 @@ void FC_ResetEstimator (void) {
     if (lag_on)
         delayed.configure (cfg.flow (), uint16_t (FC_Parameter (22)), FC_Parameter (24),
                            uint16_t (FC_Parameter (23)));
+    delayed.require_confidence (true);
 #endif
 
     if (use_worker) {
         NavigationWorker::Config config;
+        config.require_confidence = true;
         config.flow = cfg.flow ();
         config.img_lag = uint16_t (FC_Parameter (22));
         config.pos_lag = uint16_t (FC_Parameter (23));
         config.acc_lim = FC_Parameter (24);
         navigationWorker.req_reset (config);
         nav_frm.flags = 0;
+        nav_frm.start_on_pad = false;
         frm_ready = false;
         fix.cancel ();
     }
@@ -195,7 +252,19 @@ uint8_t FC_NavigationPoll (uint32_t now) {
 void FC_PressureMode (uint8_t enabled, float reference) {
     pressure_first = enabled != 0;
     nav_frm.pressure_ref = reference;
+    nav_frm.start_on_pad = false;
     if (!worker_on ()) nav.pressure_mode (pressure_first, reference);
+}
+
+void FC_StartOnPad (void) {
+    if (worker_on ())
+        nav_frm.start_on_pad = true;
+    else
+        nav.start_on_pad (nav_frm.pressure_ref);
+    if (mission.state == Takeoff) {
+        mission.leg_src.z = mission.origin.z = 0;
+        FC_State.origin_height = 0;
+    }
 }
 
 uint8_t FC_NavigationSubmit (uint32_t now) {
@@ -203,6 +272,7 @@ uint8_t FC_NavigationSubmit (uint32_t now) {
     if (pressure_first) nav_frm.flags |= NavigationWorker::PressureFirst;
     bool ok = frm_ready && nav_frm.time == now && navigationWorker.submit (nav_frm, now);
     nav_frm.flags = 0;
+    nav_frm.start_on_pad = false;
     frm_ready = false;
     if (!ok) fix.cancel ();
     return ok ? 1 : 0;
@@ -334,9 +404,44 @@ void FC_CalibrateImu (float v[6]) {
 }
 
 uint8_t FC_MagneticRaw (int16_t mx, int16_t my, int16_t mz, float dt) {
-    if (FC_Parameter (11) == 0) return 0;
-    Vec3 m = cfg.calibration (64).apply (Vec3 (float (mx), float (my), float (mz)));
-    return FC_Magnetic (m.x, m.y, m.z, FC_Parameter (12), FC_Parameter (13), dt);
+    bool calibrated = FC_Parameter (11) != 0;
+    Vec3 m (mx, my, mz);
+    if (calibrated) m = cfg.calibration (64).apply (m);
+    if (!mission.active ())
+        return calibrated && FC_Magnetic (m.x, m.y, m.z, FC_Parameter (12), FC_Parameter (13), dt);
+    // The motor field changes sharply on spool-up. Compare relative field
+    // bearings only at cruise power, never with the disarmed field.
+    if ((mission.state != Track && mission.state != Dwell && mission.state != Return) ||
+        !(dt > 0 && dt <= .12f) || att.q.down_body ().z < .996f) return 0;
+    float n = m.norm ();
+    if (calibrated) m = att.q.rotate (m);
+    if (!(n > 0 && m.x * m.x + m.y * m.y > .04f * n * n)) return 0;
+    // Uncalibrated QMC6309 XY bearing increases with clockwise yaw on this board.
+    float bearing = atan2f (m.y, m.x);
+    if (!calibrated) bearing = inertial_yaw - bearing;
+    if (!compass.n) {
+        compass.angle = bearing;
+        compass.norm = n;
+    }
+    float error = wrap (compass.angle - bearing);
+    if (fabsf (n - compass.norm) > .15f * compass.norm || fabsf (error) > 8 * pi / 180) {
+        if (compass.n < 25) compass.n = 0;
+        return 0;
+    }
+    if (compass.n < 25) {
+        ++compass.n;
+        compass.angle -= error / compass.n;
+        compass.norm += (n - compass.norm) / compass.n;
+        return 0;
+    }
+    float next = clamp (compass.correction + error * dt * .01f, -pi / 180, pi / 180);
+    float delta = next - compass.correction;
+    compass.correction = next;
+    if (delta == 0) return error == 0;
+    att.q.integrate (att.q.down_body (), delta);
+    inertial_yaw = wrap (inertial_yaw + delta);
+    FC_State.yaw = wrap (inertial_yaw - field_zero);
+    return 1;
 }
 
 uint8_t FC_Heading (float yaw, float variance, float dt) {
@@ -374,6 +479,8 @@ uint8_t FC_SetPlan (const FC_Plan_t *p) {
     plan.count = p->count;
     plan.cruise_z = p->cruise_height;
     plan.dwell_sec = p->dwell;
+    plan.arrival_radius = p->arrival_radius;
+    plan.arrival_speed = p->arrival_speed;
     plan.fence = p->fence;
     plan.timeout = p->timeout;
     plan.limits.speed = p->speed;
@@ -394,6 +501,8 @@ void FC_GetPlan (FC_Plan_t *p) {
     p->speed = plan.limits.speed;
     p->acceleration = plan.limits.acc;
     p->dwell = plan.dwell_sec;
+    p->arrival_radius = plan.arrival_radius;
+    p->arrival_speed = plan.arrival_speed;
     p->fence = plan.fence;
     p->timeout = plan.timeout;
     for (unsigned i = 0; i < p->count; ++i) {
@@ -404,14 +513,17 @@ void FC_GetPlan (FC_Plan_t *p) {
     }
 }
 
-uint8_t FC_Land (uint32_t now) {
-    bool ok = mission.land (input (now));
+uint8_t FC_Land (uint32_t now, uint8_t can_steer) {
+    bool ok = mission.land (input (now), can_steer != 0);
     FC_Refresh (now);
     return ok ? 1 : 0;
 }
 
 void FC_SeedAttitude (float ax, float ay, float az, float yaw) {
     att.reset (Vec3 (ax, ay, az), yaw);
+    pad.n = 0;
+    inertial_yaw = yaw;
+    FC_State.yaw = wrap (yaw - field_zero);
 }
 
 uint8_t FC_Attitude (float ax, float ay, float az, float gx, float gy, float gz, float dt) {
@@ -419,7 +531,8 @@ uint8_t FC_Attitude (float ax, float ay, float az, float gx, float gy, float gz,
     Vec3 e = att.q.euler ();
     FC_State.roll = e.x;
     FC_State.pitch = e.y;
-    FC_State.yaw = e.z;
+    inertial_yaw = e.z;
+    FC_State.yaw = wrap (e.z - field_zero);
     FC_State.accel_weight = att.acc_wgt;
     return good ? 1U : 0U;
 }
@@ -434,13 +547,14 @@ uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
 }
 
 uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t stopped) {
+    pad_sample (now, stopped != 0);
     const Vec3 d = att.q.down_body ();
     if (worker_on ()) {
         if (has_pred && int32_t (now - pred_ms) <= 0) return 0;
         if (stopped) nav_frm.flags |= NavigationWorker::Stopped;
         nav_frm.time = now;
         nav_frm.world_down = att.q.rotate (Vec3 (ax, ay, az));
-        nav_frm.yaw = FC_State.yaw;
+        nav_frm.yaw = inertial_yaw;
         nav_frm.tilt = d.z;
         nav_frm.down_x = d.x;
         nav_frm.down_y = d.y;
@@ -474,7 +588,7 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
         } else {
             ok = nav.predict (att.q, down, dt);
         }
-        flow_geom.push (now, nav.flow_alt (nav.height.position), FC_State.yaw,
+        flow_geom.push (now, nav.flow_alt (nav.height.position), inertial_yaw,
                         d.z, nav.tof_ms, ok && nav.hasTof, FlowView (d.x, d.y, nav.height.velocity));
         return ok;
     }
@@ -483,6 +597,7 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
         delayed.reset (now - 8);
         delayed.configure (cfg.flow (), uint16_t (FC_Parameter (22)), FC_Parameter (24),
                            uint16_t (FC_Parameter (23)));
+        delayed.require_confidence (true);
         has_pred = true;
     }
     pred_ms = now;
@@ -493,7 +608,7 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
         return 0;
     }
     if (!delayed.predict (now, a.x, a.y, nav.flow_alt (height.position),
-                          FC_State.yaw, d.z, nav.tof_ms, nav.hasTof,
+                          inertial_yaw, d.z, nav.tof_ms, nav.hasTof,
                           stopped && nav.unaided (now), FlowView (d.x, d.y, height.velocity)))
         return 0;
     nav.height = height;
@@ -506,6 +621,24 @@ uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t sto
 
 uint8_t FC_Range (float slant, uint32_t now) {
     return FC_BoardRange (slant, now, 0);
+}
+
+uint8_t FC_PredictionFailed (void) {
+    return worker_on () && nav_pub.present && !nav_pub.pred_res;
+}
+
+uint8_t FC_LaunchRange (float slant, uint32_t now) {
+    const Vec3 d = att.q.down_body ();
+    const float corrected = slant + FC_Parameter (17);
+    const float h = corrected * d.z + sensor_height_delta (d, range_arm ());
+    /* The unknown resting clearance is in [0, 40] mm. Test distance
+     * to that interval with the 30 mm model, without inflating the gate
+     * as inertial covariance grows. */
+    float gap = h - FC_State.height;
+    float innovation = gap - clamp (gap, 0, .04f);
+    if (!(corrected >= .04f && d.z >= .7f && h > 0 && h < .20f &&
+          innovation * innovation <= 9 * RangeVar)) return 0;
+    return FC_BoardRange (slant, now, 1);
 }
 
 uint8_t FC_BoardRange (float slant, uint32_t now, uint8_t stable) {
@@ -540,7 +673,7 @@ uint8_t FC_GyroSample (uint32_t now, float gx, float gy, float gz) {
     return 0;
 }
 
-// Phase 1: the exposure ending at next - lag must already be fully sampled.
+// Phase 5: the exposure ending at next - lag must already be fully sampled.
 void FC_PrepGyro (uint32_t next) {
     prep_lag = uint16_t (FC_Parameter (18));
     prep_ms = next;
@@ -564,6 +697,10 @@ uint8_t FC_FlowGyro (uint32_t now, uint16_t span, float *gx, float *gy, float *g
 
 void FC_FlowGap (void) {
     ++lost_flow;
+    confidence.reset ();
+#if G9_SYNCHRONOUS_DELAYED
+    if (lag_on && !worker_on ()) delayed.flow_gap ();
+#endif
     flow_res = 0;
     prep_ok = false;
     flow_vel.gap ();
@@ -599,7 +736,7 @@ uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t m
 #if G9_SYNCHRONOUS_DELAYED
         flow_res = uint8_t (delayed.observe (s, now, width));
         sync_xy ();
-        Vec3 body = to_body (delayed.meas_vel, FC_State.yaw);
+        Vec3 body = to_body (delayed.meas_vel, inertial_yaw);
         FC_State.flow_forward = body.x;
         FC_State.flow_right = body.y;
         return flow_res;
@@ -621,21 +758,32 @@ uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t m
         geom.view = FlowView (d.x, d.y, nav.height.velocity);
         s.range_age = nav.hasTof ? float (uint32_t (now - nav.tof_ms)) * .001f : 1.0e6f;
         // Untimed FC_Predict callers supply only the current pose.
-        sin_cos (FC_State.yaw, geom.sin_div_h, geom.cos_div_h);
+        sin_cos (inertial_yaw, geom.sin_div_h, geom.cos_div_h);
         geom.eff_alt = 1;
         geom.var_ratio = 0;
 #endif
     } else {
         ++lost_win;
         flow_vel.gap ();
+        confidence.reset ();
         return 0;
     }
-    if (!flow_vel.ingest (s, geom, now)) return 0;
+    const FlowStream::FilterState prior = flow_vel.filter_state ();
+    if (!flow_vel.ingest (s, geom, now)) {
+        confidence.reset ();
+        return 0;
+    }
     FC_State.flow_forward = flow_vel.raw.x;
     FC_State.flow_right = flow_vel.raw.y;
+    if (!confidence.push (s, now)) return 0;
     float var = flow_vel.variance + geom.err_sq (FC_Parameter (24), s.dt);
     flow_res = nav.flow_world (flow_vel.filtered, var, now);
-    if (!flow_res) flow_vel.distrust ();
+    if (flow_res) ++fused_flow;
+    else if (nav.valid_xy (now)) flow_vel.reject (prior);
+    else {
+        confidence.reset ();
+        flow_vel.gap ();
+    }
     return flow_res;
 }
 
@@ -711,7 +859,7 @@ void FC_NavigationDiagnostics (uint32_t now, FC_NavDiagnostics_t *r) {
         r->innovation = delayed.rej_innov;
     }
     r->pending_flow = lag_on ? uint8_t (delayed.pend_flow ()) : 0;
-    r->accepted_flow = lag_on ? delayed.accepted : flow_vel.accepted - nav.rej_flow;
+    r->accepted_flow = lag_on ? delayed.accepted : fused_flow;
     r->rejected_queue = lag_on ? delayed.rej_queue : 0;
     r->accepted_external = ext_count;
     r->window_end_age_ms =
@@ -719,15 +867,28 @@ void FC_NavigationDiagnostics (uint32_t now, FC_NavDiagnostics_t *r) {
                : (nav.has_flow ? uint32_t (now - nav.flow_ms) : 0xffffffffU);
 #else
     r->pending_flow = 0;
-    r->accepted_flow = flow_vel.accepted - nav.rej_flow;
+    r->accepted_flow = fused_flow;
     r->rejected_queue = 0;
     r->accepted_external = ext_count;
     r->window_end_age_ms = nav.has_flow ? uint32_t (now - nav.flow_ms) : 0xffffffffU;
 #endif
 }
 
+void FC_HoldVelocity (float x, float y, float gain, float limit, float *forward, float *right) {
+    Vec3 error (x - FC_State.x, y - FC_State.y, 0);
+    Vec3 command = to_body (g9::limit (error * gain, limit), FC_State.yaw);
+    *forward = command.x;
+    *right = command.y;
+}
+
 void FC_Refresh (uint32_t now) {
     const MissionInput state = input (now);
+    // A navigation publication can precede the next mission tick by
+    // six milliseconds. Never publish a live leg with an expired fix.
+    if (!state.valid_xy && mission.acquired &&
+        (mission.state == Track || mission.state == Return || mission.state == Dwell ||
+         mission.state == Takeoff))
+        mission.lose_horizontal (state.ground_start);
     FC_State.sample_ms = now;
     FC_State.x = state.position.x;
     FC_State.y = state.position.y;
@@ -743,7 +904,7 @@ void FC_Refresh (uint32_t now) {
 
     if (worker_on ()) {
         const NavigationWorker::Publication& p = nav_pub;
-        b = to_body (p.world_vel, FC_State.yaw);
+        b = to_body (p.world_vel, inertial_yaw);
         FC_State.flow_forward = b.x;
         FC_State.flow_right = b.y;
         FC_State.flow_age_ms = p.has_flow ? uint32_t (now - p.flow_ms) : 0xffffffffU;
@@ -753,6 +914,7 @@ void FC_Refresh (uint32_t now) {
         FC_State.rejected_range = p.rej_range;
         FC_State.rejected_external = p.rej_ext;
         FC_State.position_variance = p.pos_var;
+        FC_State.velocity_variance = p.vel_var;
     } else {
         FC_State.flow_age_ms = nav.has_flow ? uint32_t (now - nav.flow_ms) : 0xffffffffU;
         FC_State.range_age_ms = nav.hasTof ? uint32_t (now - nav.tof_ms) : 0xffffffffU;
@@ -766,11 +928,13 @@ void FC_Refresh (uint32_t now) {
         FC_State.rejected_range = nav.rej_range;
         FC_State.rejected_external = nav.rej_ext;
         FC_State.position_variance = fmaxf (nav.x.P[0][0], nav.y.P[0][0]);
+        FC_State.velocity_variance = fmaxf (nav.x.P[1][1], nav.y.P[1][1]);
     }
 
     FC_State.mission_state = uint8_t (mission.state);
     FC_State.mission_reason = uint8_t (mission.reason);
     FC_State.mission_active = mission.active () ? 1U : 0U;
+    FC_State.mission_xy_acquired = mission.acquired;
     FC_State.waypoint = mission.index;
     FC_State.completed = mission.completed;
     FC_State.stop_motors = mission.stop_mot ? 1U : 0U;
@@ -789,12 +953,31 @@ void FC_Refresh (uint32_t now) {
 }
 
 uint8_t FC_StartMission (uint32_t now, uint8_t low) {
-    MissionInput i = input (now);
+    MissionInput i = input (now, true);
     i.low_bat = low != 0;
     if (pressure_first) i.position.z = i.velocity.z = 0;
     bool ok = mission.start (i);
+    if (ok) {
+        pivot = Vec3 (i.position.x, i.position.y, 0);
+        field_zero = pad.n && now - pad.last <= 40 &&
+                     pad.sx * pad.sx + pad.sy * pad.sy > .25f * pad.n * pad.n
+                   ? atan2f (pad.sy, pad.sx) : inertial_yaw;
+        sin_cos (field_zero, field_sin, field_cos);
+        FC_State.yaw = wrap (inertial_yaw - field_zero);
+        mission.yaw_ref = 0;
+        pad.n = compass.n = 0;
+        compass.correction = 0;
+    }
     FC_Refresh (now);
     return ok ? 1U : 0U;
+}
+
+void FC_SeedTakeoffClimb (void) {
+    if (mission.state != Takeoff) return;
+    const float v = clamp ((mission.target.z - mission.origin.z) * mission.plan.limits.alt_kp,
+                           0.f, mission.plan.limits.climb);
+    mission.control.body_cmd.z = mission.control.world_cmd.z = v;
+    FC_State.command_climb = v;
 }
 
 void FC_StopMission (void) {
@@ -802,11 +985,11 @@ void FC_StopMission (void) {
     FC_Refresh (FC_State.sample_ms);
 }
 
-void FC_MissionTick (uint32_t now, float dt, uint8_t low, uint8_t critical) {
+void FC_MissionTick (uint32_t now, float dt, uint8_t low, uint8_t critical, uint8_t can_steer) {
     MissionInput i = input (now);
     i.low_bat = low != 0;
     i.crit_bat = critical != 0;
-    mission.update (i, dt);
+    mission.update (i, dt, can_steer != 0);
     FC_Refresh (now);
 }
 

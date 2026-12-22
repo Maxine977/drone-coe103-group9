@@ -68,12 +68,41 @@ template <unsigned N> bool GyroHistory<N>::mean (uint32_t opt_ms, float win_ms, 
 template class GyroHistory<144>;
 template class GyroHistory<72>;
 
-bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView& view, float *step) {
+static const uint8_t min_qual[3] = {0x19, 0x46, 0x55};
+static const uint32_t max_shut[3] = {0xff80, 0xff80, 0x025998};
+
+// The PAA3905 false-motion test pairs a long exposure with LOW quality.
+// At long exposure require the strictest of the three feature floors.
+// convert() keeps these readings at base variance even after acquisition.
+static bool usable_image (const FlowSample& s, unsigned mode) {
+    return mode < 3 && (s.observation & 63) == 63 && s.shutter && s.shutter <= 0x7fffffU &&
+           s.quality >= (s.shutter >= max_shut[mode] ? min_qual[2] : min_qual[mode]);
+}
+
+bool FlowConfidence::push (const FlowSample& s, uint32_t stamp) {
     unsigned mode = s.observation >> 6;
-    const uint8_t min_qual[3] = {0x19, 0x46, 0x55};
-    const uint32_t max_shut[3] = {0xff80, 0xff80, 0x025998};
+    if (!usable_image (s, mode) || (s.motion & 1) || s.dt != .008f) {
+        reset ();
+        return false;
+    }
+    if (stamp - last != 8U) samples = 0;
+    last = stamp;
+    if (!ready ()) ++samples;
+    return ready ();
+}
+
+bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView& view,
+                            float *step, bool allow_warning) {
+    unsigned mode = s.observation >> 6;
     float spin2 = s.gyro.dot (s.gyro);
-    bool bad = mode >= 3 || (s.observation & 0x3f) != 0x3f || (s.motion & 1) != 0;
+    // PAA3905 Motion bit 0 warns about the surface. A warning can only
+    // support an existing track, with stricter image and geometry limits.
+    bool warning = (s.motion & 1) != 0;
+    bool bad = mode >= 3 || (s.observation & 0x3f) != 0x3f;
+    if (warning && (bad || !allow_warning || s.height < .15f || s.range_age > .064f ||
+                    s.quality < 80 || s.quality < min_qual[mode] || s.shutter >= max_shut[mode] ||
+                    s.dt > .012f || spin2 > 1))
+        bad = true;
     if (mode < 3 && s.quality < min_qual[mode] && s.shutter >= max_shut[mode]) bad = true;
     float cos2 = 1 - view.dx * view.dx - view.dy * view.dy;
     if (bad || !(cos2 > .57f) || !finite (view.climb) || !arm.valid () ||
@@ -115,7 +144,7 @@ bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView
     float sigma = .02f + .1f * scale / (float (s.quality) * .04f + 1);
     // Only tighten the optical noise term. Delayed fusion separately accounts
     // for count quantization and uncertainty in the exposure geometry.
-    if (s.height < .15f || s.range_age > .064f || s.dt > .012f || spin2 > 1 ||
+    if (warning || s.height < .15f || s.range_age > .064f || s.dt > .012f || spin2 > 1 ||
         s.quality < min_qual[mode] || s.shutter >= max_shut[mode])
         streak = 0;
     else if (streak < 16)
@@ -129,6 +158,7 @@ bool FlowVelocity::convert (const FlowSample& s, const Vec3& arm, const FlowView
     float yaw_err = .1f * scale * s.gyro.z;
     float up_err = .2f * view.climb;
     variance = sigma * sigma + yaw_err * yaw_err + up_err * up_err;
+    if (warning) variance += .04f; // additional 0.20 m/s standard deviation
     ++accepted;
     return true;
 }
@@ -154,11 +184,12 @@ bool FlowVelocity::update (const FlowSample& s, float yaw) {
     return true;
 }
 
-bool FlowStream::ingest (const FlowSample& s, const FlowGeometryMean& geom, uint32_t stamp) {
+bool FlowStream::ingest (const FlowSample& s, const FlowGeometryMean& geom, uint32_t stamp,
+                         bool allow_warning) {
     if (primed && (stamp - last_ms != 8U || s.dt != .008f)) gap ();
     last_ms = stamp;
     float step;
-    if (!convert (s, flow_arm (), geom.view, &step)) return false;
+    if (!convert (s, flow_arm (), geom.view, &step, allow_warning)) return false;
     Vec3 world = geom.world (raw);
 
     // One increment is the difference of two rounded endpoints. Its raw

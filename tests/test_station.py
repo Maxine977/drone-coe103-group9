@@ -349,9 +349,12 @@ class StationTests(unittest.TestCase):
         end=time.monotonic()+2
         while not self.station.snapshot()['latest'].get('navigation') and time.monotonic()<end:time.sleep(.02)
         snapshot=self.station.snapshot(); self.assertTrue(snapshot['mission']);name=snapshot['log']
+        version=snapshot['firmware_version']
+        self.assertIsNotNone(version)
         self.assertTrue(self.station.log_path(name).is_file())
         self.assertEqual(self.job('replay',{'file':name,'speed':10})['state'],'done')
         time.sleep(.05); snapshot=self.station.snapshot()
+        self.assertEqual(snapshot['firmware_version'],version)
         self.assertEqual(snapshot['mode'],'replay');self.assertFalse(snapshot['connected']);self.assertTrue(snapshot['mission'])
         self.assertEqual(self.job('command',{'command':1})['state'],'error')
         with self.assertRaises(ValueError):self.station.log_path('../secret.jsonl')

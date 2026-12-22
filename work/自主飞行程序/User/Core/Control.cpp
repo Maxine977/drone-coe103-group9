@@ -8,7 +8,7 @@ void Pid::reset (float meas, float init_out) {
     primed = false;
 }
 
-float Pid::update (float target, float meas, float dt, bool sum_on) {
+float Pid::update (float target, float meas, float dt, bool sum_on, float integral_limit) {
     if (!finite (target) || !finite (meas) || !finite (dt) || dt <= 0 || dt > .1f ||
         !finite (config.kp) || !finite (config.ki) || !finite (config.kd) || config.ki < 0 ||
         !finite (config.min_val) || !finite (config.max_val) || config.min_val > config.max_val ||
@@ -24,9 +24,12 @@ float Pid::update (float target, float meas, float dt, bool sum_on) {
     }
 
     // Differentiate the measurement to avoid a kick on setpoint changes.
-    float raw = primed ? -(meas - prev_meas) / dt : 0;
-    float alpha = config.diff_hz > 0 ? dt / (dt + 1 / (2 * pi * config.diff_hz)) : 1;
-    deriv += alpha * (raw - deriv);
+    if (config.kd != 0) {
+        float raw = primed ? -(meas - prev_meas) / dt : 0;
+        float alpha = config.diff_hz > 0 ? dt / (dt + 1 / (2 * pi * config.diff_hz)) : 1;
+        deriv += alpha * (raw - deriv);
+    } else
+        deriv = 0;
     prev_meas = meas;
     primed = true;
 
@@ -42,6 +45,7 @@ float Pid::update (float target, float meas, float dt, bool sum_on) {
     // Permit unwinding, reject integration pushing further into saturation.
     if (!((trial > config.max_val && error > 0) || (trial < config.min_val && error < 0)))
         sum_i = cand;
+    if (integral_limit > 0) sum_i = clamp (sum_i, -integral_limit, integral_limit);
     sum_i = clamp (sum_i, config.min_val, config.max_val);
     output = clamp (pd + sum_i, config.min_val, config.max_val);
     return output;
@@ -74,30 +78,71 @@ MixResult mix (float t, float r, float p, float y) {
 }
 
 bool PositionConfig::valid () const {
-    return finite (kp) && kp > 0 && kp <= 5 && finite (speed) && speed > 0 && speed <= .5f &&
-           finite (acc) && acc >= .05f && acc <= 1 && finite (climb) && climb > 0 && climb <= .5f &&
-           finite (descent) && descent > 0 && descent <= .5f && finite (alt_kp) && alt_kp > 0 &&
-           alt_kp <= 5;
+    return finite (kp) && kp > 0 && kp <= 5 && finite (speed) && speed > 0 &&
+           speed <= MissionMaxSpeed && finite (acc) && acc >= .05f && acc <= 1 &&
+           finite (climb) && climb > 0 && climb <= MissionMaxSpeed &&
+           finite (descent) && descent > 0 && descent <= MissionMaxSpeed &&
+           finite (alt_kp) && alt_kp > 0 && alt_kp <= 5;
 }
 
-bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, float dt) {
+// Solve |request| = v + K*v^2/(2a), preserving sign near zero.
+static float approach_speed (float request, float k, float acc) {
+    return 2 * request / (1 + sqrtf (1 + 2 * k * fabsf (request) / acc));
+}
+
+bool PositionControl::update (const Vec3& p, const Vec3& target, float yaw, float dt,
+                              const Vec3* velocity, const Vec3* leg_start, bool joining) {
     if (!p.valid () || !target.valid () || !finite (yaw) || !finite (dt) || dt <= 0 || dt > .05f ||
-        !config.valid ()) {
+        !config.valid () || (velocity && !velocity->valid ()) || (leg_start && !leg_start->valid ())) {
         reset ();
         return false;
     }
 
-    // Limit speed by stopping distance, then limit the change per tick.
     Vec3 e = target - p;
-    float dist = sqrtf (e.x * e.x + e.y * e.y);
-    float vmax = fminf (config.speed, sqrtf (2 * config.acc * dist));
-    Vec3 goal = limit (Vec3 (e.x, e.y, 0) * config.kp, vmax);
+    Vec3 goal (e.x, e.y, 0);
+    float length = leg_start ? planar_distance (target, *leg_start) : 0;
+    // D on measured velocity avoids differentiating optical position fixes.
+    // For v' = b*(cmd-v), s^2 + b*(1+D)*s + b*K has a double root
+    // when D = 2*sqrt(K/b)-1. The nominal speed gain is 2.41 /s.
+    const float k = 3 * config.kp;
+    const float damping = fmaxf (0, 2 * sqrtf (k / 2.41f) - 1);
+    if (length > .001f && velocity) {
+        Vec3 along ((target.x - leg_start->x) / length, (target.y - leg_start->y) / length, 0);
+        Vec3 side (-along.y, along.x, 0);
+        float cross = approach_speed (k * e.dot (side) - damping * velocity->dot (side),
+                                      .75f * k, config.acc);
+        // At the largest cross-track errors leave room for forward progress
+        // (lateral:forward = 2:1). Do not force motion past the centre.
+        const float lateral = .89442719f * config.speed;
+        cross = clamp (cross, -lateral, lateral);
+        float room = sqrtf (fmaxf (0, config.speed * config.speed - cross * cross));
+        // Retain the 0.4 m/s cruise braking point without overdamping the
+        // last few centimetres. The extra term has zero slope at rest.
+        float closing = velocity->dot (along);
+        float remaining = e.dot (along) - .3125f * closing * fabsf (closing) / config.acc;
+        float forward = approach_speed (k * remaining - damping * closing, k, config.acc);
+        goal = side * cross + along * clamp (forward, -room, room);
+        if (joining) {
+            // Keep the pad correction, except for motion away from the first waypoint.
+            float previous = world_cmd.dot (along);
+            if (previous * e.dot (along) < 0) world_cmd = world_cmd - along * previous;
+        }
+    } else if (velocity) {
+        // Pad hold and a zero-length return have no preferred horizontal axis.
+        Vec3 request = goal * k - Vec3 (velocity->x, velocity->y, 0) * damping;
+        goal = limit (request, fminf (config.speed, approach_speed (request.norm (), k, config.acc)));
+    } else {
+        // Touchdown keeps the original position-only law.
+        float brake = sqrtf (2 * config.acc * goal.norm ());
+        goal = limit (goal * config.kp, fminf (config.speed, brake));
+    }
     Vec3 delta = limit (goal - Vec3 (world_cmd.x, world_cmd.y, 0), config.acc * dt);
     world_cmd.x += delta.x;
     world_cmd.y += delta.y;
 
     float vh = clamp (e.z * config.alt_kp, -config.descent, config.climb);
     world_cmd.z += clamp (vh - world_cmd.z, -config.acc * dt, config.acc * dt);
+    world_cmd = limit (world_cmd, MissionMaxSpeed);
     body_cmd = to_body (world_cmd, yaw);
     return true;
 }

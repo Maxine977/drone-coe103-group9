@@ -206,6 +206,16 @@ bool Navigation::flow_world (const Vec3& w, float variance, uint32_t now) {
     return true;
 }
 
+void Navigation::start_on_pad (float reference) {
+    // A live near-field return establishes the launch datum, not a range
+    // observation. Keep the last real barometer timestamp and XY state.
+    height.reset ();
+    baro_bias = reference;
+    baro_adj = true;
+    hasTof = lifted = false;
+    clearance = floor_offset = 0;
+}
+
 void Navigation::pressure_mode (bool enabled, float reference) {
     if (enabled && !pressure_first) {
         height.reset ();
@@ -253,7 +263,9 @@ bool Navigation::range (float slant, float tilt, uint32_t now, float variance, b
         if ((!hasTof && !has_baro) ||
             (reacquire && (!hasTof || !fresh (now, tof_ms, 300)) &&
              (!has_ext || !fresh (now, ext_ms, 200)))) {
-            height.reset (h);
+            /* A near-floor reacquisition can occur during a climb. Keep
+             * the predicted speed on that event to avoid a D kick. */
+            height.reset (h, reacquire && h < .20f && !hasTof ? height.velocity : 0);
             baro_adj = false;
         }
         if (!height.observe (h, variance, 0)) {

@@ -4,7 +4,8 @@
 #include "PAA3905_Reg.h"
 #include "Delay.h"
 #include "Perf.h"
-static uint8_t ConfigFault,Configured,InitFault;
+static uint8_t ConfigFault,Configured,InitFault,ProbeFault;
+uint8_t PAA3905_ProbeFault(void) { return ProbeFault; }
 uint8_t PAA3905_InitFault(void) { return InitFault; }
 uint8_t PAA3905_IsReady(void) { return Configured; }
 
@@ -37,11 +38,15 @@ void PAA3905_Init(void)
 	ConfigFault=Configured=0;
     MySPI_Init();
     /* PAA3905 v0.80, Fig. 22. Keep NCS high through power stabilization. */
-    Delay_ms(40);
-    InitFault=0;
-    if(PAA3905_ReadReg(PAA3905_PRODUCT_ID)!=0xa2 || ConfigFault) {
+    ProbeFault=InitFault=0;
+    /* Only repeat the read-only probe. Never accept a partial configuration. */
+    for(unsigned attempt=0;attempt<3;++attempt) {
+        Delay_ms(40);
+        ConfigFault=0;
+        if(PAA3905_ReadReg(PAA3905_PRODUCT_ID)==0xa2 && !ConfigFault) break;
         InitFault=ConfigFault?1:2;
-        return;
+        if(!attempt) ProbeFault=InitFault;
+        if(attempt==2) return;
     }
     PAA3905_WriteReg(PAA3905_POWER_UP_RESET, 0x5A);
 	

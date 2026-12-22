@@ -35,7 +35,10 @@ int main(){
     t.offsets[2]=-186;t.offsets[3]=8;t.zero_count=23;t.zero_mode=4;t.zero_reason=3;t.zero_detail=1841;
     t.phase=7;t.selected=2;t.cause=5;t.stop=7;t.transitions=255;t.control=3;
     t.phase_since=0xffffff90U;t.stick[0]=-100;t.stick[1]=75;t.stick[2]=-5;t.stick[3]=10;t.collective=30;
-    for(unsigned group=32;group<=60;++group){
+    t.horizontal_control_active=1;
+    const float gains[8]={.015f,.001f,0,3,.015f,.001f,0,3};
+    for(unsigned i=0;i<8;++i)t.horizontal_gains[i]=gains[i];
+    for(unsigned group=32;group<=61;++group){
         if(group>51 && group<58)continue;
         Frame f;f.kind=Telemetry;f.type=uint8_t(group);f.sequence=9;f.session=42;
         if(!Telemetry_Pack(uint8_t(group),&t,f.payload,&f.length,&f.time_ms))return 1;

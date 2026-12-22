@@ -35,7 +35,7 @@ class NavigationCaptureTests(unittest.TestCase):
     def test_native_ring_backpressure_and_disable(self):
         self.run_board('''
 assert b.lib.Board_NavTraceEnable(1)==1
-advance(600);b.lib.Board_NavTraceStatus(status)
+advance(1800);b.lib.Board_NavTraceStatus(status)
 assert status[6]>0 and status[7]==4
 assert b.lib.Board_NavTraceRead(buffer,RECORD_BYTES-1)==0
 records=[]
@@ -53,10 +53,10 @@ assert status[0]==0 and status[7]==0 and b.lib.Board_NavTraceRead(buffer,RECORD_
 ''')
 
     def test_drained_capture_preserves_all_board_outputs(self):
-        baseline=self.run_board('advance(600);print(digest.hexdigest())')
+        baseline=self.run_board('advance(1800);print(digest.hexdigest())')
         captured=self.run_board('''
 with tempfile.TemporaryDirectory() as directory:
- with NavigationCapture(b,directory) as capture:advance(600,capture)
+ with NavigationCapture(b,directory) as capture:advance(1800,capture)
  report=capture.summary()
  assert report['complete'] and report['records']>30 and report['maximum_fusions_per_tick']==1
  assert report['maximum_shared_replay_steps']<=11 and report['native_dropped']==report['host_dropped']==0

@@ -14,15 +14,15 @@ NavigationWorker::Frame::Frame ()
     : time (0), range_ms (0), baro_ms (0), ext_ms (0), ext_token (0), world_down (0, 0, 1), yaw (0),
       tilt (1), slant (0), range_tilt (1), down_x (0), down_y (0), range_delta (0),
       barometer (0), ext_var (.01f), pressure_ref (0), optical (), opt_span (8),
-      flags (0) {
+      flags (0), start_on_pad (false) {
 }
 
 NavigationWorker::Publication::Publication ()
-    : pos_var (0), clearance (0), time (0), epoch (0), sequence (0), flow_ms (0), flow_end_ms (0), range_ms (0),
+    : pos_var (0), vel_var (0), clearance (0), time (0), epoch (0), sequence (0), flow_ms (0), flow_end_ms (0), range_ms (0),
       baro_ms (0), ext_ms (0), ext_token (0), flow_ok (0), rej_flow (0), rej_queue (0), ext_ok (0),
       rej_ext (0), rej_range (0), present (0), valid_xy (0), valid_z (0), has_flow (0),
       has_range (0), has_baro (0), has_ext (0), pred_res (0), range_res (0), baro_res (0),
-      flow_res (0), ext_res (0), pend_flow (0) {
+      flow_res (0), ext_res (0), flow_streak (0), pend_flow (0) {
 }
 
 NavigationWorker::NavigationWorker ()
@@ -171,6 +171,7 @@ void NavigationWorker::predict () {
     if (!has_pred) {
         delayed.reset (work.time - 8);
         delayed.configure (run_cfg.flow, run_cfg.img_lag, run_cfg.acc_lim, run_cfg.pos_lag);
+        delayed.require_confidence (run_cfg.require_confidence);
         has_pred = true;
     }
     pred_ms = work.time;
@@ -223,6 +224,7 @@ void NavigationWorker::snapshot () {
     result.velocity = nav.velocity ();
     result.world_vel = delayed.meas_vel;
     result.pos_var = fmaxf (nav.x.P[0][0], nav.y.P[0][0]);
+    result.vel_var = fmaxf (nav.x.P[1][1], nav.y.P[1][1]);
 
     result.time = work.time;
     result.epoch = run_epoch;
@@ -243,7 +245,9 @@ void NavigationWorker::snapshot () {
 
     result.present = 1;
     result.valid_xy = delayed.valid_xy (work.time) ? 1 : 0;
-    result.valid_z = nav.valid_z (work.time) ? 1 : 0;
+    result.flow_streak = delayed.flow_streak ();
+    // Fresh range timestamps cannot repair an invalid prediction chain.
+    result.valid_z = result.pred_res && nav.valid_z (work.time) ? 1 : 0;
     result.has_flow = nav.has_flow ? 1 : 0;
     result.has_range = nav.hasTof ? 1 : 0;
     result.has_baro = nav.has_baro ? 1 : 0;
@@ -264,6 +268,7 @@ NavigationWorker::Phase NavigationWorker::step () {
         break;
     case Vertical:
         nav.pressure_mode (work.flags & PressureFirst, work.pressure_ref);
+        if (work.start_on_pad) nav.start_on_pad (work.pressure_ref);
         if (work.flags & Range)
             result.range_res = nav.range (work.slant, work.range_tilt, work.range_ms, RangeVar,
                                           (work.flags & StableRange) && (work.flags & (Stopped | PressureFirst)),
@@ -284,7 +289,8 @@ NavigationWorker::Phase NavigationWorker::step () {
         if ((work.flags & Flow) && has_pred && work.opt_span >= 2 && work.opt_span <= 50) {
             result.flow_res = uint8_t (delayed.observe (work.optical, work.time, work.opt_span));
             sync_xy ();
-        }
+        } else if (run_cfg.require_confidence)
+            delayed.flow_gap ();
         stage = Snapshot;
         break;
     case Snapshot:

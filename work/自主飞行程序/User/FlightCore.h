@@ -20,15 +20,17 @@ typedef struct {
     float x, y, height, vx, vy, climb, forward, right;
     float target_x, target_y, target_height;
     float command_forward, command_right, command_climb, yaw_target;
-    float flow_forward, flow_right, accel_weight, position_variance;
+    float flow_forward, flow_right, accel_weight, position_variance, velocity_variance;
     float origin_x, origin_y, origin_height, total_time, state_time;
     uint32_t sample_ms, flow_age_ms, range_age_ms, baro_age_ms;
     uint32_t rejected_flow, rejected_range, rejected_external;
     uint8_t horizontal_valid, vertical_valid, mission_state, mission_reason;
     uint8_t mission_active, waypoint, completed, stop_motors;
+    uint8_t mission_xy_acquired;
 } FC_State_t;
 
 extern FC_State_t FC_State;
+void FC_HoldVelocity (float x, float y, float gain, float limit, float *forward, float *right);
 
 enum FC_MissionPhase {
     FC_IDLE,
@@ -55,6 +57,7 @@ typedef struct {
     uint8_t count;
     float cruise_height, speed, acceleration, dwell, fence, timeout;
     float waypoint[16][3];
+    float arrival_radius, arrival_speed;
 } FC_Plan_t;
 
 enum { FC_CONFIG_BYTES = 348 };
@@ -95,7 +98,7 @@ uint8_t FC_MagneticRaw (int16_t mx, int16_t my, int16_t mz, float dt);
 uint8_t FC_Heading (float yaw, float variance, float dt);
 uint8_t FC_SetPlan (const FC_Plan_t *plan);
 void FC_GetPlan (FC_Plan_t *plan);
-uint8_t FC_Land (uint32_t now);
+uint8_t FC_Land (uint32_t now, uint8_t can_steer);
 void FC_SeedAttitude (float ax, float ay, float az, float yaw);
 uint8_t FC_Attitude (float ax, float ay, float az, float gx_rad, float gy_rad, float gz_rad,
                      float dt);
@@ -105,6 +108,8 @@ uint8_t FC_Predict (float ax, float ay, float az, float dt);
 uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now);
 uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t stopped);
 uint8_t FC_Range (float slant_m, uint32_t now);
+uint8_t FC_PredictionFailed (void);
+uint8_t FC_LaunchRange (float slant_m, uint32_t now);
 uint8_t FC_BoardRange (float slant, uint32_t now, uint8_t stable);
 uint8_t FC_Barometer (float relative_m, uint32_t now);
 uint8_t FC_GyroSample (uint32_t sample_ms, float gx_rad, float gy_rad, float gz_rad);
@@ -120,9 +125,12 @@ uint8_t FC_Magnetic (float mx, float my, float mz, float norm, float declination
 uint8_t FC_External (float x, float y, float h, float variance, uint32_t sample_ms, uint32_t now);
 void FC_Refresh (uint32_t now);
 void FC_PressureMode (uint8_t enabled, float reference);
+void FC_StartOnPad (void);
 uint8_t FC_StartMission (uint32_t now, uint8_t low_battery);
+void FC_SeedTakeoffClimb (void);
 void FC_StopMission (void);
-void FC_MissionTick (uint32_t now, float dt, uint8_t low_battery, uint8_t critical_battery);
+void FC_MissionTick (uint32_t now, float dt, uint8_t low_battery, uint8_t critical_battery,
+                     uint8_t can_steer);
 const char *FC_MissionStateText (void);
 #ifdef __cplusplus
 }

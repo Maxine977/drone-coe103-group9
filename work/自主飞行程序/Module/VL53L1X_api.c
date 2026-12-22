@@ -590,6 +590,8 @@ VL53L1X_ERROR VL53L1X_GetResult(uint16_t dev, VL53L1X_Result_t *pResult)
 	uint8_t RgSt = 255;
 
 	status |= VL53L1_ReadMulti(dev, VL53L1_RESULT__RANGE_STATUS, Temp, 17);
+	if (status) return status;
+	pResult->SigmaQ2 = (uint16_t)((Temp[9] << 8) | Temp[10]);
 	RgSt = Temp[0] & 0x1F;
 	if (RgSt < 24)
 		RgSt = status_rtn[RgSt];

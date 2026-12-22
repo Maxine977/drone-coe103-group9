@@ -17,6 +17,8 @@ class TelemetryGolden(unittest.TestCase):
         self.assertEqual(current['sample_state'], 'stale')
         with self.assertRaisesRegex(ValueError, 'Unsupported flight'):
             decode(Frame(STREAM,60,1,0,1,bytes([2])+bytes(17)))
+        with self.assertRaisesRegex(ValueError, 'Unsupported controller'):
+            decode(Frame(STREAM,61,1,0,1,bytes([2])+bytes(17)))
 
     def test_firmware_packer_python_schema(self):
         exe=Path(__file__).resolve().parents[1]/'build/host'/('test_telemetry.exe' if sys.platform=='win32' else 'test_telemetry')
@@ -41,9 +43,10 @@ class TelemetryGolden(unittest.TestCase):
             48:[500,245,247,1024,3072,769],49:[100,200,300,400,500,600,700,None,2000],
             51:[1,0,2,13,125,300,4,60],58:[70001,3,9,70002,65535],
             60:[1,7,2,1,5,7,255,3,0xffffff90,-100,75,-5,10,30,3],
+            61:[1,1,.015,.001,0,3,.015,.001,0,3],
             59:[-1.5,.5,-105,-28,-186,8,23,4,3,1841],
         }
-        timestamps={33:1201,34:1200,35:1206,36:1206,37:1203,38:1202,40:1203,41:1204,42:1205,44:1201,47:1200}
+        timestamps={33:1201,34:1200,35:1206,36:1206,37:1203,38:1202,40:1203,41:1204,42:1205,44:1201,47:1200,61:1204}
         for group,values in expected.items():
             with self.subTest(group=group):
                 self.assertEqual(len(values),len(data[group]['values']))

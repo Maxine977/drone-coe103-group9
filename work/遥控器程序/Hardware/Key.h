@@ -3,6 +3,6 @@
 
 void Key_Init(void);
 uint8_t Key_GetNum(void);
-void Key_Tick(void);
+void Key_Tick(uint8_t stop_pending);
 
 #endif

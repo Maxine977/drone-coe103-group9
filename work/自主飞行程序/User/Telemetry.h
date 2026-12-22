@@ -23,6 +23,8 @@ typedef struct {
     int16_t imu[6], mag[3], pwm[4], dx, dy;
     float battery, gyro[3], acceleration[3], mag_calibrated[3], mag_norm, declination;
     float rates[9], angles[9], velocities[9]; /* axis-major target, actual, output */
+    float horizontal_gains[8]; /* forward/right kp, ki, kd and output limit */
+    uint8_t horizontal_control_active;
     float throttle, pressure, temperature, baro_height, range;
     FC_NavDiagnostics_t navigation;
     float roll_trim, pitch_trim;

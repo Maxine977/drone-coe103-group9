@@ -60,7 +60,8 @@ static struct {
 
 static Frame latest, claimed;
 static const uint8_t slow[] = {32, 50, 35, 36, 33, 37, 38, 39, 40, 41,
-                               44, 48, 51, 34, 47, 42, 43, 45, 46, 49, FlowHealthGroup, ZeroHealthGroup, FlightGroup};
+                               44, 48, 51, 34, 47, 42, 43, 45, 46, 49, FlowHealthGroup, ZeroHealthGroup,
+                               FlightGroup, ControllerGroup};
 static const uint8_t focus[][6] = {{35, 36, 33, 35, 36, 41}, {40, 44, 41, 40, 44, 41},
                                    {34, 38, 47, 34, 38, 34}, {52, 52, 52, 52, 52, 52},
                                    {34, 34, 34, 34, 34, 34}, {40, 40, 40, 40, 40, 40},
@@ -217,7 +218,7 @@ uint8_t FL_ProcessOn (const uint8_t bytes[32], uint8_t resp[32], uint32_t now, u
 #else
     const unsigned capabilities = 0xfffU;
 #endif
-    const ServiceHooks hooks = {0, capabilities, command,  get_param, set_param,
+    const ServiceHooks hooks = {0, capabilities | 0x1000U, command,  get_param, set_param,
                                 set_plan, read_plan, external, telemetry};
     return service.handle (q, r, hooks, now, stopped != 0) && encode (r, resp) ? 1 : 0;
 }

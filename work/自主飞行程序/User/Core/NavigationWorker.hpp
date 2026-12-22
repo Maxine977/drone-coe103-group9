@@ -28,8 +28,9 @@ public:
         FlowConfig flow;
         uint16_t img_lag, pos_lag;
         float acc_lim;
+        bool require_confidence;
 
-        Config () : img_lag (0), pos_lag (100), acc_lim (40) {}
+        Config () : img_lag (0), pos_lag (100), acc_lim (40), require_confidence (false) {}
 
         bool valid () const;
     };
@@ -44,16 +45,17 @@ public:
         FlowSample optical; // gyro already aligned over the image window
         uint16_t opt_span;
         uint8_t flags;
+        bool start_on_pad;
         Frame ();
     };
 
     struct Publication {
         Vec3 position, velocity, world_vel;
-        float pos_var, clearance;
+        float pos_var, vel_var, clearance;
         uint32_t time, epoch, sequence, flow_ms, flow_end_ms, range_ms, baro_ms, ext_ms, ext_token;
         uint32_t flow_ok, rej_flow, rej_queue, ext_ok, rej_ext, rej_range;
         uint8_t present, valid_xy, valid_z, has_flow, has_range, has_baro, has_ext;
-        uint8_t pred_res, range_res, baro_res, flow_res, ext_res, pend_flow;
+        uint8_t pred_res, range_res, baro_res, flow_res, ext_res, flow_streak, pend_flow;
         Publication ();
     };
 

@@ -24,7 +24,7 @@ static W::Publication run(W& w,const W::Frame& f,uint32_t finish){
 // Independently exercise the existing public synchronous C ABI as the oracle.
 // This is not a second copy of the worker estimator implementation.
 static void synchronous_reference(unsigned delay,unsigned lag,uint32_t start,float yaw=0){
-    W w;W::Config c;c.img_lag=uint16_t(delay);c.pos_lag=uint16_t(lag);CHECK(w.req_reset(c));
+    W w;W::Config c;c.img_lag=uint16_t(delay);c.pos_lag=uint16_t(lag);c.require_confidence=true;CHECK(w.req_reset(c));
     FC_Init();CHECK(FC_SetParameter(21,1));CHECK(FC_SetParameter(22,float(delay)));CHECK(FC_SetParameter(23,float(lag)));
     CHECK(FC_ApplyParameters());FC_SeedAttitude(0,0,1,yaw);CHECK(FC_Attitude(0,0,1,0,0,0,.004f));
     Quaternion q;q.seed(Vec3(0,0,1),yaw);q.integrate(Vec3(),.004f);
@@ -35,7 +35,7 @@ static void synchronous_reference(unsigned delay,unsigned lag,uint32_t start,flo
         Vec3 raw(.0001f*sinf(float(k)*.02f),.0002f*cosf(float(k)*.013f),1+.0001f*sinf(float(k)*.03f));
         f.world_down=q.rotate(raw);f.yaw=FC_State.yaw;f.range_tilt=f.tilt=q.down_body().z;
         f.optical.dx=int16_t(int(k%3)-1);f.optical.dy=int16_t(int(k%5)-2);f.optical.motion=128;
-        if(k%17==0)f.optical.quality=0;
+        if(k%367==0)f.optical.quality=0;
         if(k%13==0&&k>20){
             f.flags|=W::External;f.ext_ms=f.time-40;f.ext_token=k;
             f.ext_pos=Vec3(.01f*sinf(float(k)*.1f),.01f*cosf(float(k)*.1f),.477f);
@@ -58,7 +58,7 @@ static void synchronous_reference(unsigned delay,unsigned lag,uint32_t start,flo
         CHECK(p.velocity.x==FC_State.vx&&p.velocity.y==FC_State.vy&&p.velocity.z==FC_State.climb);
         Vec3 body=to_body(p.world_vel,f.yaw);
         CHECK(body.x==FC_State.flow_forward&&body.y==FC_State.flow_right);
-        CHECK(p.pos_var==FC_State.position_variance);
+        CHECK(p.pos_var==FC_State.position_variance&&p.vel_var==FC_State.velocity_variance);
         CHECK(p.valid_xy==FC_State.horizontal_valid&&p.valid_z==FC_State.vertical_valid);
         CHECK(p.rej_flow==FC_State.rejected_flow&&p.rej_range==FC_State.rejected_range&&p.rej_ext==FC_State.rejected_external);
         CHECK(p.flow_ok==d.accepted_flow&&p.ext_ok==d.accepted_external&&p.rej_queue==d.rejected_queue&&p.pend_flow==d.pending_flow);
@@ -68,6 +68,58 @@ static void synchronous_reference(unsigned delay,unsigned lag,uint32_t start,flo
         CHECK(p.ext_token==((f.flags&W::External)?k:0));
     }
     CHECK(status(w).fault==W::NoFault&&status(w).published==1600);
+    CHECK(read(w,start+1600U*8U+3U).flow_ok>0);
+}
+static void confidence_gaps(){
+    W w;W::Config c;c.require_confidence=true;CHECK(w.req_reset(c));
+    uint32_t t=0;W::Publication p;
+    for(unsigned fault=0;fault<5;++fault){
+        unsigned before=p.flow_ok;
+        for(unsigned k=0;k<150;++k){
+            t+=8;W::Frame good=frame(t);
+            if(fault==3)good.optical.shutter=65520;
+            p=run(w,good,t);
+            if(k<126)CHECK(!p.valid_xy&&p.pend_flow==0&&p.flow_ok==before);
+        }
+        CHECK(p.valid_xy&&p.flow_ok>before&&p.pend_flow==13&&p.vel_var>0);
+        before=p.flow_ok;
+        t+=8;W::Frame bad=frame(t);
+        if(fault==0)bad.flags=W::Range;
+        if(fault==1)bad.optical.quality=0;
+        if(fault==2)bad.opt_span=12;
+        if(fault==3){bad.optical.shutter=65520;bad.optical.quality=84;}
+        if(fault==4){t+=8;bad=frame(t);}
+        p=run(w,bad,t);
+        CHECK(!p.valid_xy&&p.pred_res&&p.valid_z&&p.pend_flow==0&&p.flow_ok==before);
+    }
+    // An isolated rejected innovation leaves younger queued exposures intact.
+    DelayedHorizontal h;CHECK(h.configure(c.flow,0,c.acc_lim,100));h.require_confidence(true);
+    for(t=8;t<=1200;t+=8){
+        CHECK(h.predict(t,0,0,.477f,0,1,t,true));
+        FlowSample s=frame(t).optical;
+        if(t==1200){s.dx=16;s.motion=128;}
+        h.observe(s,t,8);
+    }
+    CHECK(h.valid_xy(1200)&&h.pend_flow()==13);
+    for(t=1208;t<=1304;t+=8){
+        CHECK(h.predict(t,0,0,.477f,0,1,t,true));
+        h.observe(frame(t).optical,t,8);
+    }
+    CHECK(h.valid_xy(1304)&&h.rej_innov==1&&h.pend_flow()==13&&h.flow_read_ms()==1192);
+    unsigned before=h.accepted;
+    CHECK(h.predict(1312,0,0,.477f,0,1,1312,true));
+    h.observe(frame(1312).optical,1312,8);
+    CHECK(h.valid_xy(1312)&&h.accepted==before+1&&h.flow_read_ms()==1208);
+    CHECK(h.external(.01f,0,.01f,1296));
+    // The 104 ms queue delay counts against the same 200 ms freshness limit.
+    for(t=1320;t<=1520;t+=8){
+        CHECK(h.predict(t,0,0,.477f,0,1,t,true));
+        FlowSample bad=frame(t).optical;
+        bad.dx=16;bad.motion=128;
+        h.observe(bad,t,8);
+        if(t>=1424)CHECK(h.flow_read_ms()==1312&&h.valid_xy(t)==(t-1312<=200));
+    }
+    CHECK(h.valid()&&h.rej_innov==14&&h.pend_flow()==0);
 }
 static void cancellation_at_every_phase(){
     for(unsigned phase=0;phase<=6;++phase){
@@ -135,8 +187,8 @@ static void validation_and_freshness(){
     // A bad acceleration invalidates horizontal history instead of inventing a
     // fresh prediction, and recovery still requires explicit estimator reset.
     f=frame(488);f.world_down.x=std::numeric_limits<float>::quiet_NaN();
-    W::Publication p=run(w,f,488);CHECK(!p.pred_res&&!p.valid_xy);
-    p=run(w,frame(496),496);CHECK(!p.pred_res&&!p.valid_xy);
+    W::Publication p=run(w,f,488);CHECK(!p.pred_res&&!p.valid_xy&&!p.valid_z);
+    p=run(w,frame(496),496);CHECK(!p.pred_res&&!p.valid_xy&&!p.valid_z);
     c= W::Config();CHECK(w.req_reset(c));CHECK(run(w,frame(504),504).pred_res);
     CHECK(w.submit(frame(512),512)&&w.begin(512));
     W::Status before=status(w);c.pos_lag=101;
@@ -183,7 +235,7 @@ static void preempt_fusion(){
 }
 int main(){
     synchronous_reference(0,100,0);synchronous_reference(48,100,0xfffffc00U);synchronous_reference(48,0,0,.7f);
-    cancellation_at_every_phase();snapshot_and_queue();overflow_and_deadlines();validation_and_freshness();preempt_fusion();
+    confidence_gaps();cancellation_at_every_phase();snapshot_and_queue();overflow_and_deadlines();validation_and_freshness();preempt_fusion();
     std::printf("PASS %u worker checks; worker=%u frame=%u publication=%u bytes\n",checks,
                 unsigned(sizeof(W)),unsigned(sizeof(W::Frame)),unsigned(sizeof(W::Publication)));return 0;
 }

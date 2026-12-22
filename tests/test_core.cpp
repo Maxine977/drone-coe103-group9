@@ -58,11 +58,12 @@ static void controls() {
     PositionControl c;Vec3 last;
     for(unsigned i=0;i<200;++i) {
         CHECK(c.update(Vec3(),Vec3(3,4,.5f),pi/2,.008f));
-        CHECK(Vec3(c.world_cmd.x,c.world_cmd.y,0).norm()<=.20001f);
+        CHECK(c.world_cmd.norm()<=.40001f&&c.body_cmd.norm()<=.40001f);
         CHECK(Vec3(c.world_cmd.x-last.x,c.world_cmd.y-last.y,0).norm()<=.002401f);
         CHECK(near(c.body_cmd.x,c.world_cmd.y));CHECK(near(c.body_cmd.y,-c.world_cmd.x));
         last=c.world_cmd;
     }
+    CHECK(c.world_cmd.norm()>.399f);
     CHECK(!c.update(Vec3(nan,0,0),Vec3(),0,.008f));CHECK(c.world_cmd.norm()==0);
     CHECK(near(fwd_limit(.2f,.2f,.3f,.1f),0));
     CHECK(fwd_limit(1,.2f,.3f,.1f)>fwd_limit(.5f,.2f,.3f,.1f));
@@ -130,11 +131,174 @@ static void missionFlight(float yaw,bool triangle) {
     CHECK((seen&(1U<<Return))!=0);
     printf("%s mission, yaw %.0f deg: %.2f s, %u dwell nodes, landed and stopped\n",triangle?"triangle":"5 x 4 m rectangle",yaw*180/pi,m.total_sec,m.completed);
 }
+static void missionGuidance() {
+    // First-leg COM7 estimate, then rotate the same deviation onto all
+    // four legs and a diagonal return. Reconstruct the command at nonzero yaw.
+    for(int i=0;i<5;++i) {
+        Mission m;MissionInput in;in.valid_xy=in.valid_z=true;
+        in.position=Vec3(1,-2,1);in.yaw=-.72f;
+        CHECK(m.start(in));
+        float angle=i==4?pi*.25f:i*pi*.5f;
+        Vec3 u=to_world(Vec3(1,0,0),angle),n(-u.y,u.x,0);
+        m.index=uint8_t(i);
+        m.state=i==4?Return:Track;
+        m.leg_src=m.origin+(i==4?u*(-5):Vec3());
+        m.target=m.leg_src+u*5;
+        in.position=m.leg_src+u*.494f+n*.359f;
+        in.velocity=u*.4f+n*.051f;
+        m.control.world_cmd=u*.4f;
+        for(int j=0;j<175;++j) {
+            Vec3 prev=m.control.world_cmd;
+            m.update(in,.008f);
+            CHECK(m.state==(i==4?Return:Track));
+            CHECK(m.control.world_cmd.norm()<=.40001f);
+            CHECK((m.control.world_cmd-prev).norm()<=.002401f);
+        }
+        Vec3 c=to_world(m.control.body_cmd,in.yaw);
+        CHECK(c.dot(n)<-.25f&&c.dot(u)>.15f);
+        // Simulate restoring the launch-side offset with a lagged velocity loop.
+        for(int j=0;j<500;++j) {
+            m.update(in,.008f);
+            in.velocity=in.velocity+(m.control.world_cmd-in.velocity)*(.008f*2.41f);
+            in.position=in.position+in.velocity*.008f;
+            CHECK(m.state!=Fault);
+        }
+        CHECK(fabsf((in.position-m.leg_src).dot(n))<.05f);
+    }
+    Mission m;MissionInput in;in.valid_xy=in.valid_z=true;
+    CHECK(m.start(in));
+    in.position=Vec3(-.24f,.15f,.82f);
+    in.velocity=Vec3(-.12f,.08f,.2f);
+    for(int j=0;j<135;++j)m.update(in,.008f);
+    Vec3 before=m.control.world_cmd;
+    CHECK(before.x>.19f&&before.y<-.11f);
+    in.position.z=.93f;
+    m.update(in,.008f);
+    CHECK(m.state==Track&&(m.control.world_cmd-before).norm()<.004f);
+    for(int j=0;j<150;++j)m.update(in,.008f);
+    CHECK(m.control.world_cmd.y<-.15f&&m.control.world_cmd.x>0);
+}
+static void waypointRecovery() {
+    // COM7 12:31:58Z. Enter the second leg from a completed dwell,
+    // then cross the old 30 cm boundary with a live fix.
+    Mission m;MissionInput in;in.valid_xy=in.valid_z=true;
+    CHECK(m.start(in));
+    in.position=Vec3(0,0,1);m.update(in,.008f);
+    in.position=Vec3(5,0,1);
+    // Inject the recorded overshoot just after the corner, independent of dwell length.
+    for(int i=0;i<450 && m.completed==0;++i)m.update(in,.008f);
+    CHECK(m.state==Track&&m.index==1&&m.completed==1);
+    in.position=Vec3(4.926f,3.788f,.998f);in.velocity=Vec3(.019f,.153f,.001f);
+    m.update(in,.008f);
+    in.position=Vec3(4.925f,3.797f,.998f);in.velocity=Vec3(.002f,.09f,0);
+    for(int i=0;i<155;++i)m.update(in,.008f);
+    CHECK(m.state==Track&&m.reason==NoFault&&m.stable_sec==0);
+    CHECK(m.control.world_cmd.y<-.2f&&m.target.y==3.5f);
+    in.position=Vec3(5,4,1);m.update(in,.008f);
+    CHECK(m.state==Track&&m.stable_sec==0);
+    Mission outside=m;in.position.y=4.001f;outside.update(in,.008f);
+    CHECK(outside.state==Fault&&outside.reason==Envelope);
+    in.position=m.target;in.velocity=Vec3();
+    for(int i=0;i<450 && m.completed==1;++i)m.update(in,.008f);
+    CHECK(m.state==Track&&m.index==2&&m.completed==2);
+    in.position=Vec3(5.31f,3.5f,1);m.update(in,.008f);
+    CHECK(m.state==Track&&m.control.world_cmd.x<0);
+    // A zero-length return at home gets the same recovery circle.
+    m.state=Return;m.index=m.plan.count;m.target=m.leg_src=Vec3(0,0,1);
+    in.position=Vec3(.45f,0,1);m.update(in,.008f);
+    CHECK(m.state==Return&&m.stable_sec==0&&m.control.world_cmd.x<0);
+    // Same distance, different closing speeds. A fast crossing needs
+    // braking even before the centre, a stationary airframe needs pull-in.
+    for(int fast=0;fast<2;++fast) {
+        Mission n;in.position=Vec3(0,0,1);CHECK(n.start(in));n.update(in,.008f);
+        in.position=Vec3(4.90f,0,1);in.velocity.x=fast?.278f:0;
+        for(int i=0;i<100;++i)n.update(in,.008f);
+        CHECK((fast?n.control.world_cmd.x<0:n.control.world_cmd.x>0));
+    }
+}
 static void missionFaults() {
     Mission m;MissionInput in;in.valid_xy=in.valid_z=true;in.position=Vec3(0,0,.477f);
     CHECK(m.start(in));m.state=Dwell;m.target=in.position;
     for(unsigned i=0;i<150;++i)m.update(in,.008f);
-    CHECK(m.stable_sec>1);in.position.x=.2f;m.update(in,.008f);CHECK(m.stable_sec==0);
+    CHECK(m.stable_sec>1);
+    // The 25 cm radius includes its boundary. A speed excursion still
+    // restarts dwell, even if the vehicle remains inside the circle.
+    in.position.x=.25f;m.update(in,.008f);
+    CHECK(m.state==Dwell&&m.stable_sec>1);
+    in.velocity.y=.119f;m.update(in,.008f);
+    CHECK(m.stable_sec>1);
+    in.velocity.y=.12f;m.update(in,.008f);
+    CHECK(m.state==Dwell&&m.stable_sec==0);
+    in.velocity.y=0;
+    in.position.x=.251f;m.update(in,.008f);
+    CHECK(m.state==Dwell&&m.stable_sec==0&&m.control.world_cmd.x<0);
+    in.position.x=.51f;m.update(in,.008f);
+    CHECK(m.state==Fault&&m.reason==Envelope);
+    m.stop();in.position.x=0;CHECK(m.start(in));
+    {
+        Mission leg;MissionInput pos;pos.valid_xy=pos.valid_z=true;
+        pos.position=Vec3(0,0,1);CHECK(leg.start(pos));leg.update(pos,.008f);
+        pos.position=Vec3(5,.251f,1);
+        for(int i=0;i<70;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Track&&leg.stable_sec==0);
+        pos.position.y=.25f;
+        for(int i=0;i<70;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Dwell&&leg.completed==0);
+        pos.position=Vec3(4.82f,.20f,1);
+        leg.update(pos,.008f);
+        CHECK(leg.state==Dwell&&leg.stable_sec==0);
+        pos.position=Vec3(4.85f,.18f,1);
+        for(int i=0;i<249;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Dwell&&leg.completed==0&&leg.target.x==5&&leg.target.y==0);
+        CHECK(leg.control.world_cmd.x>0&&leg.control.world_cmd.y<0);
+        leg.update(pos,.008f);
+        CHECK(leg.state==Track&&leg.completed==1&&leg.index==1);
+        leg.update(pos,.008f);CHECK(leg.state==Track);
+    }
+    {
+        Mission leg;MissionPlan plan;
+        plan.arrival_radius=.2f;plan.arrival_speed=.07f;plan.dwell_sec=.8f;
+        CHECK(leg.configure(plan));
+        MissionInput pos;pos.valid_xy=pos.valid_z=true;pos.position=Vec3(0,0,1);
+        CHECK(leg.start(pos));leg.update(pos,.008f);
+        pos.position=Vec3(5,.21f,1);
+        for(int i=0;i<80;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Track&&leg.stable_sec==0);
+        pos.position.y=.2f;pos.velocity=Vec3(.06f,.05f,0);
+        for(int i=0;i<80;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Track&&leg.stable_sec==0);
+        pos.velocity=Vec3(.07f,0,0);
+        for(int i=0;i<80;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Track&&leg.stable_sec==0);
+        pos.velocity=Vec3(.069f,0,0);
+        for(int i=0;i<120;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Dwell&&leg.stable_sec>.4f);
+        pos.position.y=.21f;leg.update(pos,.008f);
+        CHECK(leg.state==Dwell&&leg.stable_sec==0&&leg.control.world_cmd.y<0);
+        pos.position.y=0;
+        for(int i=0;i<99;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Dwell&&leg.completed==0);
+        for(int i=0;i<2;++i)leg.update(pos,.008f);
+        CHECK(leg.state==Track&&leg.index==1);
+    }
+    {
+        // Full approach from cruise. Neither the speed curve nor the
+        // destination should change when the acceptance radius changes.
+        Mission a,b;MissionPlan narrow;narrow.arrival_radius=.08f;
+        CHECK(b.configure(narrow));
+        MissionInput pos;pos.valid_xy=pos.valid_z=true;pos.position=Vec3(0,0,1);
+        CHECK(a.start(pos)&&b.start(pos));
+        pos.velocity.x=.4f;
+        for(int i=0;i<=1250;++i) {
+            pos.position.x=i*.004f;
+            a.update(pos,.01f);b.update(pos,.01f);
+            CHECK(a.state==Track&&b.state==Track&&a.target.x==5&&b.target.x==5);
+            CHECK(near(a.control.world_cmd.x,b.control.world_cmd.x));
+            if(i==1050)CHECK(near(a.control.world_cmd.x,.4f));
+            if(i==1150)CHECK(a.control.world_cmd.x>0&&a.control.world_cmd.x<.23f);
+            if(i==1225)CHECK(a.control.world_cmd.x<0);
+        }
+    }
     in.position.x=0;in.manual=true;m.update(in,.008f);CHECK(m.state==Idle&&m.reason==Manual);
     in.manual=false;CHECK(m.start(in));in.valid_xy=false;m.update(in,.008f);CHECK(m.state==Hold);
     in.valid_xy=true;for(unsigned i=0;i<40;++i)m.update(in,.008f);CHECK(m.state==Land);
@@ -143,11 +307,16 @@ static void missionFaults() {
     m.stop();in.position.x=0;CHECK(m.start(in));
     for(unsigned n=0;n<180;++n)m.update(in,.008f);
     CHECK(m.state==Takeoff);
-    in.position.x=.41f;m.update(in,.008f);CHECK(m.state==Fault&&m.reason==Envelope);
+    in.position.x=-.41f;in.position.y=-.22f;m.update(in,.008f);
+    CHECK(m.state==Takeoff&&m.reason==NoFault&&m.control.body_cmd.x>0&&m.control.body_cmd.y>0);
+    in.position.y=0;
     m.stop();in.position.x=0;CHECK(m.start(in));m.state=Track;
     in.position=Vec3(5,2,.477f);in.low_bat=true;m.update(in,.008f);
     CHECK(m.state==Land&&m.reason==LowBattery&&m.target.x==5&&m.target.y==2);
     CHECK(m.control.body_cmd.x==0&&m.control.body_cmd.y==0);
+    in.position.y-=.25f;
+    for(unsigned i=0;i<20;++i)m.update(in,.008f);
+    CHECK(m.control.body_cmd.x==0&&m.control.body_cmd.y==0&&m.control.body_cmd.z<0);
     in.valid_z=false;m.update(in,.008f);CHECK(m.reason==VerticalLost);CHECK(m.control.body_cmd.norm()==0);
     m.stop();in.valid_z=true;in.low_bat=false;in.position.z=.02f;
     in.clearance_above_floor=true;CHECK(m.land(in));
@@ -156,6 +325,67 @@ static void missionFaults() {
     in.clearance_above_floor=false;
     for(unsigned i=0;i<80;++i)m.update(in,.008f);
     CHECK(m.state==Done&&m.stop_mot);
+    in.ground_start=true;in.position=Vec3(0,0,.07f);CHECK(m.start(in));
+    in.position.y=.20f;in.position.z=.11f;
+    for(unsigned i=0;i<30;++i)m.update(in,.008f,false);
+    CHECK(m.state==Takeoff&&m.control.body_cmd.y==0&&m.control.body_cmd.z>0);
+    in.position.z=.151f;
+    m.update(in,.008f,false);
+    CHECK(m.state==Takeoff&&m.stable_sec==0&&m.control.body_cmd.y==0);
+    in.valid_xy=false;
+    for(unsigned i=0;i<410;++i)m.update(in,.008f,true);
+    CHECK(m.state==Takeoff&&!m.acquired&&m.stable_sec==0&&m.control.body_cmd.y<0&&m.control.body_cmd.z>0);
+    in.valid_xy=true;
+    m.update(in,.008f,false);
+    in.position.z=.22f;
+    m.update(in,.008f);CHECK(m.control.body_cmd.y<0&&m.control.body_cmd.y>-.003f);
+    for(unsigned i=0;i<70;++i)m.update(in,.008f);
+    CHECK(m.control.body_cmd.y<-.1f&&m.control.body_cmd.z>0);
+    CHECK(near(m.control.body_cmd.norm(),.4f));
+    m.update(in,.008f,false);
+    CHECK(m.state==Takeoff&&m.control.body_cmd.y==0&&m.control.body_cmd.z>0);
+    // COM7 104451Z: within climb tolerance, but 35 cm off the pad.
+    in.position=Vec3(-.185f,.296f,.931f);
+    in.velocity=Vec3(.047f,0,.12f);
+    in.valid_xy=false;m.update(in,.008f);
+    CHECK(m.stable_sec==0&&m.state==Takeoff);
+    in.valid_xy=true;
+    m.update(in,.008f,false);
+    CHECK(m.state==Takeoff);
+    m.update(in,.008f);
+    CHECK(m.state==Track&&m.index==0&&m.completed==0&&m.target.x==5&&m.target.y==0);
+    CHECK(m.control.body_cmd.x>0&&m.control.body_cmd.y<0&&m.control.body_cmd.norm()<=.40001f);
+    // A larger backwards drift and a stale reverse command must not
+    // send us back to the pad or immediately trip the first corridor.
+    m.stop();in.position=Vec3(0,0,.04f);CHECK(m.start(in));
+    in.position=Vec3(.2f,.1f,.88f);in.velocity=Vec3(-.22f,.08f,.2f);
+    for(int i=0;i<50;++i)m.update(in,.008f);
+    CHECK(m.state==Takeoff&&m.control.body_cmd.x<0);
+    in.position=Vec3(-.38f,.32f,.96f);m.update(in,.008f);
+    CHECK(m.state==Track&&m.control.body_cmd.x>0&&m.target.x==5&&m.target.y==0);
+    m.update(in,.008f);CHECK(m.state==Track&&m.reason==NoFault);
+    m.update(in,.008f,false);CHECK(m.state==Hold&&m.control.body_cmd.y==0);
+    m.update(in,.008f,true);
+    CHECK(m.state==Track&&m.reason==NoFault&&m.control.body_cmd.x>0);
+    in.position.y+=.65f;m.update(in,.008f);
+    CHECK(m.state==Fault&&m.reason==Envelope);
+    m.stop();in.position=Vec3(0,0,1);CHECK(m.start(in));m.update(in,.008f);
+    CHECK(m.state==Track);
+    in.valid_xy=false;
+    for(int i=0;i<80;++i){in.flow_streak=i;m.update(in,.008f);}
+    CHECK(m.state==Hold&&m.control.body_cmd.norm()==0);
+    in.flow_streak=0;m.update(in,.008f);CHECK(m.state==Land);
+    in.valid_xy=true;m.update(in,.008f);CHECK(m.state==Land&&m.control.body_cmd.z<0);
+    in.velocity=Vec3();
+    for(int initially_valid=0;initially_valid<2;++initially_valid) {
+        CHECK(m.land(in,initially_valid));
+        in.position.x+=.2f;
+        m.update(in,.008f);
+        CHECK((m.control.body_cmd.x<0)==initially_valid);
+        m.update(in,.008f,false);
+        m.update(in,.008f,true);
+        CHECK(m.state==Land&&m.control.body_cmd.x==0&&m.control.body_cmd.z<0);
+    }
     MissionPlan bad;bad.count=17;CHECK(!bad.valid());bad=MissionPlan();bad.waypoint[1]=bad.waypoint[0];CHECK(!bad.valid());
 }
 static void tilt_memory() {
@@ -223,6 +453,8 @@ static void test_baro_weight() {
 int main() {
     tilt_memory();
     test_baro_weight();
+    missionGuidance();
+    waypointRecovery();
     reference();controls();estimation();missionFlight(0,false);missionFlight(pi/2,false);missionFlight(-pi*.7f,true);missionFaults();
     printf("PASS %u checks. Static object sizes: Attitude=%lu Navigation=%lu Mission=%lu bytes (host ABI).\n",checks,
         (unsigned long)sizeof(Attitude),(unsigned long)sizeof(Navigation),(unsigned long)sizeof(Mission));return 0;

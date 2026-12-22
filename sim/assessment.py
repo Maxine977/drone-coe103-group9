@@ -13,19 +13,19 @@ from statistics import median
 
 @dataclass(frozen=True)
 class Conditions:
-    nodes: tuple = ((5.,0.,.477),(5.,5.,.477),(0.,5.,.477),(0.,0.,.477))
+    nodes: tuple = ((5.,0.,1.),(5.,3.5,1.),(0.,3.5,1.),(0.,0.,1.))
     start: tuple = (0.,0.)
     dwell_s: float = 2.
     window_s: float = 1.
-    arrival_xy_m: float = .4
+    arrival_xy_m: float = .25
     arrival_h_m: float = .15
     arrival_confirm_s: float = .5
     sample_period_s: float = .1
     max_gap_periods: float = 1.5
     max_reference_speed_mps: float = 2.
     reference_jump_allowance_m: float = .1
-    path_full_m: float = .2
-    xy_full_m: float = .4
+    path_full_m: float = .1
+    xy_full_m: float = .25
     height_full_m: float = .15
     max_reference_uncertainty_m: float = .05
 

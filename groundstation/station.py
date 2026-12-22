@@ -39,6 +39,7 @@ class Station:
         self.trends=deque(maxlen=600); self.trend_time={}
         self.sequence=0; self.connected=False; self.owner=False
         self.mission=None
+        self.firmware_version=None
         self.recording_status=dict(state='idle',error=None,dropped=0,queued=0,written=0,file=None)
         self.source_simulation=False; self.replay_clock=0
         self.recovering=False; self._poll_error=None
@@ -116,7 +117,7 @@ class Station:
                 if now-stamp>1: break
                 counts[name]=counts.get(name,0)+1
                 unique.setdefault(name,set()).add(sample)
-            return dict(streaming=self.streaming,stream_warning=self.stream_warning,
+            return dict(firmware_version=self.firmware_version,streaming=self.streaming,stream_warning=self.stream_warning,
                 stream_supported=bool(self.client and self.client.capabilities&STREAM_CAPABILITY),
                 samples_per_second=counts,distinct_per_second={k:len(v) for k,v in unique.items()},
                 frames_per_second=sum(now-t<=1 for t in self.frame_times),
@@ -160,10 +161,13 @@ class Station:
             self._receive(item)
             return
         with self.lock:
-            if item['event']=='mission':
+            if item['event']=='firmware_version':
+                self.firmware_version=item['result']
+            elif item['event']=='mission':
                 self.mission=item['result']
             elif item['event']=='transport_reset':
                 self._reset_samples()
+                self.firmware_version=None
                 self.mission=None
             elif isinstance(item['result'],str):
                 self.events.appendleft(dict(time=f"+{item['received_s']:.3f}s",
@@ -221,7 +225,10 @@ class Station:
         self.streaming=False; self.stream_warning=''
         with self.lock: self.sample_times.clear(); self.frame_times.clear()
         self.client=self.replay=None; self.replay_next=None
-        with self.lock: self.connected=self.owner=self.recovering=False; self.mode='disconnected'
+        with self.lock:
+            self.connected=self.owner=self.recovering=False
+            self.mode='disconnected'
+            self.firmware_version=None
         for resource in (client,replay):
             if resource:
                 try: resource.close()
@@ -236,13 +243,21 @@ class Station:
                 self.recording_status=recorder.status()
                 if not self.recording_status['error']: self.recording_status['state']='closed'
                 self.recorder=None
+    def _accept_hello(self, hello):
+        with self.lock:
+            self.owner=hello['owner']
+            self.firmware_version=hello['firmware_version']
+        self._record_event('firmware_version',hello['firmware_version'])
+
     def _connect(self, args):
         profile=args['profile']; port=args.get('port',''); baud=int(args.get('baud',115200))
         if profile!='simulation' and profile not in PROFILES: raise ValueError('Unsupported connection profile')
         if profile!='simulation' and (not isinstance(port,str) or not port or len(port)>128 or '://' in port): raise ValueError('Enter a local serial port')
         if baud not in (9600,19200,38400,57600,115200,230400,460800,921600): raise ValueError('Unsupported baud rate')
         previous=self.client if self.connection==(profile,port,baud) and profile!='simulation' else None
-        with self.lock: self.connected=self.owner=self.recovering=False
+        with self.lock:
+            self.connected=self.owner=self.recovering=False
+            self.firmware_version=None
         # Keep same Client/session and unknown request when reopening the same hardware.
         if previous:
             try: previous.transport.close()
@@ -262,14 +277,16 @@ class Station:
             self.source_simulation=profile=='simulation'
         self.recorder=QueuedRecorder(self.log_directory,dict(profile=profile,port=port,baud=baud,simulation=profile=='simulation'))
         self.client.logger=self.recorder; self.client.recording_error=None
-        hello=self.client.hello(); self.client.synchronize()
+        hello=self.client.hello()
+        self._accept_hello(hello)
+        self.client.synchronize()
         mission=self.client.read_mission().to_dict()
         self._record_event('mission',mission)
         with self.lock:
             self.connection=(profile,port,baud); self.profile=profile; self.mode='simulation' if profile=='simulation' else 'live'
             self.mission=mission
             self.source_simulation=profile=='simulation'
-            self.connected=True; self.owner=hello['owner']; self.error=''; self._reset_samples()
+            self.connected=True; self.error=''; self._reset_samples()
         self._configure_stream()
         return hello
     def _execute(self, action, args):
@@ -315,7 +332,10 @@ class Station:
         if action=='retry':
             r=c.retry_pending(); return {'result':Result(r.payload[0]).name,'sequence':r.sequence}
         if action=='claim':
-            hello=c.hello(); self.owner=hello['owner']; c.synchronize(); return hello
+            hello=c.hello()
+            self._accept_hello(hello)
+            c.synchronize()
+            return hello
         if action in ('mission_read','mission_upload'):
             plan=c.read_mission() if action=='mission_read' else c.upload_mission(Mission.from_dict(args['mission']))
             with self.lock: self.mission=plan.to_dict()
@@ -358,9 +378,9 @@ class Station:
         transport=SerialTransport(port,profile=profile,baud=baud)
         self._record_event('transport_reset','重新打开串口')
         with self.lock:
-            self._reset_samples(); self.mission=None
-        hello=self.client.reconnect(transport)
-        with self.lock: self.owner=hello['owner']
+            self._reset_samples()
+            self.mission=self.firmware_version=None
+        self._accept_hello(self.client.reconnect(transport))
         mission=self.client.read_mission().to_dict()
         self._record_event('mission',mission)
         with self.lock:
@@ -410,6 +430,8 @@ class Station:
                             schedule.append(59)
                         if self.client.capabilities & 0x200:
                             schedule.append(60)
+                        if self.client.capabilities & 0x1000:
+                            schedule.append(61)
                         group=schedule[self.poll_index%len(schedule)]; self.poll_index+=1
                         self._receive(self.client.poll(group))
                     failure_count=0

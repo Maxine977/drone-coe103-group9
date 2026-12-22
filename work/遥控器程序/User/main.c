@@ -8,11 +8,9 @@
 #include "Pair.h"
 #include <string.h>
 
-uint8_t KeyNum;
-
 uint16_t AD_LH, AD_LV, AD_RH, AD_RV;
 int8_t LH, LV, RH, RV;
-uint8_t KEY;
+volatile uint8_t KEY;
 
 volatile uint8_t Flag;
 static volatile uint32_t ticks;
@@ -32,6 +30,7 @@ enum { Normal, Confirm, Waiting, Report };
 
 static void key_event (uint8_t key) {
     if (key == 2) {
+        if (KEY != 2) Flag = 1;
         KEY = MessageIndex = key;
         MessageCount = 500;
         page = Normal;
@@ -105,6 +104,25 @@ uint8_t SuccessRatio;
 int8_t DataProcess (uint16_t ADValue);
 uint8_t CalculateSuccessRatio (uint8_t SendFlag);
 
+static void send_controls (void) {
+    key_event (Key_GetNum ());
+    if (!Flag) return;
+    Flag = 0;
+    NRF24L01_TxPacket[0] = 0x11;
+    NRF24L01_TxPacket[1] = LH;
+    NRF24L01_TxPacket[2] = LV;
+    NRF24L01_TxPacket[3] = RH;
+    NRF24L01_TxPacket[4] = RV;
+    NRF24L01_TxPacket[5] = KEY;
+    NRF24L01_TxPacket[6] = KEY == G9_RC_ZERO ? token : 0;
+    SendFlag = NRF24L01_Send ();
+    /* Only STOP is safe to repeat after a lost ACK. Keep sending fresh
+     * sticks on the normal heartbeat until the radio acknowledges it. */
+    if (KEY != 2 || SendFlag == 1) KEY = 0;
+    SuccessRatio = CalculateSuccessRatio (SendFlag);
+    radio_ok = NRF24L01_ReadReg (NRF24L01_RF_CH) == G9_RF_CH;
+}
+
 static void recv_status (void) {
     const uint8_t *p = NRF24L01_RxPacket;
     if (NRF24L01_Receive () != 1 || p[0] != 0x12 || p[1] > 2 || p[26] > 2) return;
@@ -148,7 +166,9 @@ static void draw_status (void) {
     }
     static const char *const phases[] = {"STOP", "READY", "LIFT", "IMU", "FLY", "DOWN", "LAND", "LIMIT"};
     static const char *const causes[] = {"", "BARO", "XY", "RC", "BATT", "Z", "AUTO", "CFG"};
-    if (live && phase <= PhaseLimited && run == 2)
+    if (KEY == 2)
+        OLED_Printf (0, 48, OLED_8X16, "STOP TX RETRY");
+    else if (live && phase <= PhaseLimited && run == 2)
         OLED_Printf (0, 48, OLED_8X16, "%-5s %-4s %s", phases[phase], mode[selected],
                      causes[cause]);
     else if (live && phase == PhaseStopped && cause == CauseProfile)
@@ -194,7 +214,6 @@ int main (void) {
     } while (Key_GetNum () != 10);
 
     while (1) {
-        KeyNum = Key_GetNum ();
         AD_LH = AD_GetValue (ADC_Channel_0);
         AD_LV = AD_GetValue (ADC_Channel_1);
         AD_RH = AD_GetValue (ADC_Channel_2);
@@ -206,24 +225,7 @@ int main (void) {
         RV = DataProcess (AD_RV);
 
         recv_status ();
-        key_event (KeyNum);
-        if (Flag == 1) {
-            Flag = 0;
-            NRF24L01_TxPacket[0] = 0x11;
-            NRF24L01_TxPacket[1] = LH;
-            NRF24L01_TxPacket[2] = LV;
-            NRF24L01_TxPacket[3] = RH;
-            NRF24L01_TxPacket[4] = RV;
-            NRF24L01_TxPacket[5] = KEY;
-            NRF24L01_TxPacket[6] = KEY == G9_RC_ZERO ? token : 0;
-
-            SendFlag = NRF24L01_Send ();
-
-            SuccessRatio = CalculateSuccessRatio (SendFlag);
-
-            KEY = 0;
-            radio_ok = NRF24L01_ReadReg (NRF24L01_RF_CH) == G9_RF_CH;
-        }
+        send_controls ();
 
         /* Transfer 16 columns per pass so the radio runs between I2C bursts. */
         if (slice == 64 && ticks - draw_ms >= 100) {
@@ -287,7 +289,7 @@ void TIM1_UP_IRQHandler (void) {
 
     if (TIM_GetITStatus (TIM1, TIM_IT_Update) == SET) {
         ++ticks;
-        Key_Tick ();
+        Key_Tick (KEY == 2);
 
         if (MessageCount > 0) {
             MessageCount--;

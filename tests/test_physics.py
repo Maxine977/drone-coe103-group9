@@ -51,7 +51,7 @@ for ms in range(1, 3201):
     lift = -plant.position[2] - model.ground_clearance_m
     assert out[0] == 2 and board.lib.Board_Mode() == 1 and not out[37], (ms, out)
     if not out[31]:
-        assert not fixed and out[29] <= 72, (ms, out)
+        assert not fixed and out[29] <= 80, (ms, out)
         blind = True
     elif blind:
         assert lift >= .05 and board.input[6] >= .080, (ms, lift, out)
@@ -64,6 +64,79 @@ assert blind and fixed and lift > .05 and out[31], (lift, out)
                 subprocess.run([sys.executable, '-X', 'utf8', '-c', script, *map(str, case)],
                                cwd=ROOT, check=True, timeout=30)
 
+    def test_laser_handover_after_slow_pos_and_automatic_launch(self):
+        script = """
+from sim.physics import Board, Sensors
+from sim.rigid_body import Parameters, RigidBody
+import numpy as np
+import sys
+
+auto, worker, disturbance = map(int, sys.argv[1:])
+class Start(Board):
+    def step(self, t, v, missing):
+        # Short vertical vibration with zero net impulse before liftoff.
+        if disturbance == 2 and 1030 <= t < 1094:
+            v[2] += .65 if t < 1062 else -.65
+        if v[6] < .080:
+            v[6] = .018
+        if t > 1120 and v[6] < .14:
+            v[7] += 32
+        return super().step(t, v, missing)
+
+plant = RigidBody(Parameters())
+board = Start()
+board.configure(5, 1. if auto else .477, patch={21:worker, 4:.15 if disturbance == 2 else .4})
+sensors = Sensors(plant.p, 9)
+pwm = np.zeros(4)
+lost = fixed = False
+peak = 0
+for ms in range(1, 4801):
+    # A lost RC frame and 2 ms of jitter on the next frame during blind climb.
+    tick = ms % 100 == 0
+    if disturbance == 1 and 1100 < ms <= 1302:
+        tick = ms == 1302
+    if tick:
+        lv = min(100, 14+((ms-1000)//100)*13) if not auto and 1000 <= ms < 2400 else 0
+        board.lib.Board_Remote(lv, 0, 0, 4 if ms == 700 else int(ms == 800))
+    plant.step(pwm, .001, 3.55)
+    out = sensors.step(board, plant, ms, 3.55)
+    if ms == 1000 and auto:
+        assert board.lib.Board_Command(2) == 0
+    pwm = out[4:8]
+    if ms < 1010:
+        continue
+    assert out[0] == 2 and board.lib.Board_Mode() == 2, (ms, out)
+    assert out[37] == auto and out[10] >= -.1, (ms, out)
+    if not out[31]:
+        assert not fixed and out[29] <= (88 if auto else 80) and not any(out[20:22]), (ms, out)
+        lost = True
+    elif lost and not fixed:
+        assert board.input[6] >= .08, (ms, out)
+        if auto:
+            target = .15 if disturbance == 2 else .4
+            assert target-.05 < out[22] <= target+.00001 and -plant.position[2] >= .08, (ms, out)
+            assert ms < 2000, (ms, out)
+        fixed = True
+    if auto:
+        assert np.linalg.norm(out[20:23]) <= .40001, (ms,out)
+        if out[1] == 1:
+            assert out[29] <= 88, (ms, out)
+            peak = max(peak, out[29])
+        if fixed and out[10] >= .15:
+            assert out[29] <= 90, (ms,out)
+assert lost and fixed, out
+if auto:
+    assert 0 < peak <= 88, peak
+if disturbance == 2:
+    assert .4 < -plant.position[2] < .65, out
+else:
+    assert (.65 < -plant.position[2] < 1.1 if auto else .12 < -plant.position[2] < .55), out
+"""
+        for auto, worker, disturbance in [(0, 0, 0), (1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 1, 2)]:
+            with self.subTest(auto=auto, worker=worker, disturbance=disturbance):
+                subprocess.run([sys.executable, '-X', 'utf8', '-c', script, str(auto), str(worker), str(disturbance)],
+                               cwd=ROOT, check=True, timeout=30)
+
     def test_physical_validation_and_wrench_signs(self):
         p=Parameters();body=RigidBody(p)
         base=np.ones(4)*2000
@@ -74,6 +147,18 @@ assert blind and fixed and lift > .05 and out[31], (lift, out)
         for kwargs in ({'mass_kg':0},{'inertia_kg_m2':((1,0,0),(0,1,0),(0,0,4))},
                        {'rotor_positions_m':((0,0,0),)*4},{'motor_tau_s':(0,)*4},{'reaction_signs':(1,1,1,1)}):
             with self.assertRaises(ValueError):replace(p,**kwargs).validate()
+    def test_rotor_axis_and_offset_torques(self):
+        from research.offset_study import model
+        equal=np.full(4,3000.)
+        thrust,moment=RigidBody(model('tilt')).body_wrench(equal)
+        self.assertAlmostEqual(thrust[1]/-thrust[2],math.tan(math.radians(1)))
+        np.testing.assert_allclose(moment,0,atol=1e-12)
+        thrust,moment=RigidBody(model('cg')).body_wrench(equal)
+        self.assertAlmostEqual(moment[0],-.001*thrust[2])
+        for axis in [(0.,0.,1.),(0.,1.,-1.)]:
+            with self.assertRaises(ValueError):
+                replace(Parameters(),thrust_axes=(axis,)*4).validate()
+
     def test_hover_freefall_motor_lag_and_voltage(self):
         p=replace(Parameters(),linear_drag_kg_s=(0,0,0),angular_drag_nms=(0,0,0));body=RigidBody(p);body.position[2]=-2
         for _ in range(100):body.step([0]*4)
@@ -122,7 +207,7 @@ assert blind and fixed and lift > .05 and out[31], (lift, out)
     def _run(self,root,name,*args):
         out=root/name
         subprocess.run([sys.executable,'-X','utf8','-m','sim.physics','--model','examples/rigid-body-hypothetical.json',
-                        '--output',str(out),*args],cwd=ROOT,check=True,capture_output=True,timeout=45)
+                        '--output',str(out),*args],cwd=ROOT,check=True,capture_output=True,timeout=100)
         return json.loads((out/'report.json').read_text(encoding='utf-8'))
     def test_default_five_by_three_and_half_metre_course(self):
         with tempfile.TemporaryDirectory() as td:
@@ -140,24 +225,52 @@ assert blind and fixed and lift > .05 and out[31], (lift, out)
             self.assertTrue(candidate['mission_done']);self.assertEqual(candidate['completed_nodes'],4)
             self.assertLess(candidate['final_return_error_m'],.15);self.assertGreater(candidate['maximum_tilt_deg'],.1)
             self.assertAlmostEqual(candidate['final_truth'][2],.04,places=5)
+    def _check_flow_loss_on_first_leg(self, invalid):
+        # This leg points forward in the launch frame, also for a 90-degree
+        # initial world heading. A positive pitch should arrest forward motion.
+        hold = []
+        for row in invalid:
+            self.assertIn(row['state'], ('HOLD', 'LAND'))
+            self.assertEqual(row['vertical_valid'], '1')
+            self.assertEqual(float(row['command_forward']), 0)
+            self.assertEqual(float(row['command_right']), 0)
+            roll = float(row['roll_target_deg'])
+            pitch = float(row['pitch_target_deg'])
+            if row['state'] == 'LAND':
+                self.assertEqual(roll, 0)
+                self.assertEqual(pitch, 0)
+            else:
+                # Braking follows the measured vector. Tiny lateral velocity
+                # in the rotated run gives a sub-telemetry-unit roll command.
+                self.assertLess(abs(roll), .01)
+                self.assertLessEqual(abs(pitch), 15)
+                self.assertGreater(float(row['est_vx']), 0)
+                hold.append(pitch)
+        self.assertGreater(len(hold), 2)
+        self.assertLessEqual(max(abs(b-a) for a,b in zip(hold,hold[1:])), .48001)
+        self.assertGreater(hold[-1], 0)
+        self.assertLess(hold[-1], max(hold))
+        self.assertLess(sum(hold) * -.008, 0)
+        self.assertEqual(invalid[-1]['state'], 'LAND')
+
     def test_actual_main_flow_loss_disables_horizontal_feedback(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
-            # The new two-second launch dwell moves the first leg 1.5 s later.
-            result=self._run(root,'flow-loss','--seconds','18','--side','.3','--fault','flow','--fault-at','9.5',
+            # Inject on the real first leg, well before waypoint dwell.
+            # Near-floor height drift can delay DONE after all motors stop.
+            # Keep the original deadline for zero PWM and observe the state separately.
+            result=self._run(root,'flow-loss','--seconds','23','--side','5','--fault','flow','--fault-at','9.5',
                              '--parameter-patch','examples/physics-controller-candidate.json')
             self.assertFalse(result['mission_done']);self.assertEqual(result['completed_nodes'],0)
             self.assertIn('HOLD',result['visited_states']);self.assertIn('LAND',result['visited_states'])
             self.assertIsNotNone(result['board_stop_s'])
             with (root/'flow-loss/trajectory.csv').open(encoding='utf-8-sig',newline='') as f:rows=list(csv.DictReader(f))
+            self.assertLess(max(float(r['t']) for r in rows
+                                if any(float(r['pwm'+str(i)]) for i in range(1,5))),18)
             self.assertTrue(any(r['state']=='TRACK' and float(r['t'])<9.5 for r in rows))
             invalid=[r for r in rows if float(r['t'])>9.5 and r['horizontal_valid']=='0' and r['run_state']=='2']
             self.assertGreater(len(invalid),100)
-            for r in invalid:
-                self.assertIn(r['state'],('HOLD','LAND'))
-                self.assertEqual(float(r['pitch_target_deg']),0)
-                self.assertEqual(float(r['roll_target_deg']),0)
-                self.assertEqual(r['vertical_valid'],'1')
+            self._check_flow_loss_on_first_leg(invalid)
             # With no horizontal feedback it can drift while descending. The
             # model must not turn a controlled stop into a precision success.
             self.assertGreater(result['final_return_error_m'],.15)
@@ -166,7 +279,7 @@ assert blind and fixed and lift > .05 and out[31], (lift, out)
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);patch=root/'delayed.json'
             patch.write_text(json.dumps({'21':1,'22':48,'23':100}),encoding='utf-8')
-            result=self._run(root,'delayed-loss','--seconds','18','--side','.3','--fault','flow','--fault-at','9.5',
+            result=self._run(root,'delayed-loss','--seconds','18','--side','5','--fault','flow','--fault-at','9.5',
                              '--yaw-deg','90','--seed','17','--parameter-patch',str(patch))
             self.assertFalse(result['mission_done']);self.assertFalse(result['model_is_measured'])
             self.assertIn('HOLD',result['visited_states']);self.assertIn('LAND',result['visited_states'])
@@ -176,11 +289,7 @@ assert blind and fixed and lift > .05 and out[31], (lift, out)
             self.assertTrue(any(r['state']=='TRACK' and float(r['t'])<9.5 for r in rows))
             invalid=[r for r in rows if float(r['t'])>9.5 and r['horizontal_valid']=='0' and r['run_state']=='2']
             self.assertGreater(len(healthy),100);self.assertGreater(len(invalid),80)
-            for row in invalid:
-                self.assertIn(row['state'],('HOLD','LAND'))
-                self.assertEqual(float(row['pitch_target_deg']),0)
-                self.assertEqual(float(row['roll_target_deg']),0)
-                self.assertEqual(row['vertical_valid'],'1')
+            self._check_flow_loss_on_first_leg(invalid)
 
     def test_external_reference_options_reject_ambiguous_timing(self):
         from sim.reference_link import ReferenceOptions

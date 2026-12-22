@@ -28,20 +28,18 @@ static void exercise(uint32_t start, uint8_t mode) {
     in.horizontal=0;
     CHECK(flight_step(&f,&in)==StopNone && f.selected==mode);
     if(mode==MODE_POS) {
-        CHECK(f.mode==MODE_POS && f.horizontal_lost);
-        in.now+=HorizontalGraceMs-1;
+        CHECK(f.mode==MODE_POS && f.cause==CauseHorizontal);
+        in.now+=2000;
         CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS);
         in.horizontal=1;++in.now;
-        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS && !f.horizontal_lost);
+        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS && f.cause==CauseNone);
         in.horizontal=0;++in.now;
-        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS && f.horizontal_lost);
-        in.now+=HorizontalGraceMs;
-        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_ALT && f.cause==CauseHorizontal);
+        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS && f.cause==CauseHorizontal);
     }
     in.horizontal=1;
     in.lift=-20;
     CHECK(flight_step(&f,&in)==StopNone && f.phase==PhaseDescent);
-    CHECK(f.mode==(mode==MODE_STAB ? MODE_STAB : MODE_ALT));
+    CHECK(f.mode==mode);
     for(unsigned i=0;i<62;i++)CHECK(flight_contact(&f,1)==StopNone);
     CHECK(flight_contact(&f,0)==StopNone);
     for(unsigned i=0;i<62;i++)CHECK(flight_contact(&f,1)==StopNone);
@@ -80,6 +78,49 @@ static void exercise(uint32_t start, uint8_t mode) {
     CHECK(f.phase==(mode==MODE_STAB ? PhaseLimited : PhaseSafeLand));
 }
 
+static void laser_handover(void) {
+    FlightSupervisor f={.selected=MODE_POS};
+    FlightInput in={.connected=1,.now=3000,.lift=15,.range=.018f,.baro=-2};
+    flight_prepare(&f,0);
+    flight_start(&f,10,0,1,0);
+    CHECK(flight_step(&f,&in)==StopNone && f.phase==PhaseInertial && f.launch_allowed);
+    in.vertical=1;
+    CHECK(flight_step(&f,&in)==StopNone && f.launch_allowed);
+    in.range_valid=1;
+    CHECK(flight_step(&f,&in)==StopNone && !f.launch_allowed);
+    in.range_valid=in.vertical=0;
+    CHECK(flight_step(&f,&in)==StopNone && f.phase==PhaseLimited);
+    flight_stop(&f,3001,StopRemote);
+    flight_prepare(&f,3002);
+    flight_start(&f,3003,1,1,0);
+    in.now=3020;in.mission=1;in.lift=0;
+    f.blind_duty=BlindDutyBudget;
+    CHECK(flight_step(&f,&in)==StopNone && f.phase==PhaseLimited);
+}
+
+static void blind_parity(void) {
+    for(unsigned automatic=0;automatic<=1;automatic++) {
+        FlightSupervisor f={.selected=MODE_POS};
+        FlightInput in={.now=240,.baro_age=80,.range_age=110,.vertical=1,
+                        .connected=1,.mission=automatic,.lift=automatic?0:30,.baro=-2};
+        flight_start(&f,0,automatic,1,0);
+        CHECK(flight_step(&f,&in)==StopNone&&f.phase==PhaseTakeoff&&f.launch_allowed);
+        in.vertical=0;
+        CHECK(flight_step(&f,&in)==StopNone&&f.phase==PhaseLimited&&!f.launch_allowed);
+        flight_start(&f,0,automatic,1,0);
+        in.range_age=RawRangeMs;in.baro_age=RawBaroMs;
+        CHECK(flight_step(&f,&in)==StopNone&&f.phase==PhaseInertial);
+        in.connected=0;
+        CHECK(flight_step(&f,&in)==StopNone&&f.phase==PhaseLimited&&f.cause==CauseRadio);
+        flight_start(&f,0,automatic,1,0);
+        in.connected=1;in.vertical=1;in.low=1;
+        CHECK(flight_step(&f,&in)==StopNone&&f.phase==PhaseSafeLand&&f.cause==CauseBattery);
+        flight_start(&f,0,automatic,1,0);
+        in.low=0;in.connected=0;
+        CHECK(flight_step(&f,&in)==StopNone&&f.phase==PhaseSafeLand&&f.cause==CauseRadio);
+    }
+}
+
 static void protections(void) {
     FlightSupervisor f = {.selected=MODE_ALT};
     FlightInput in = {.connected=1, .now=200, .lift=70, .baro=-2};
@@ -103,7 +144,9 @@ static void protections(void) {
 }
 
 int main(void) {
+    blind_parity();
     protections();
+    laser_handover();
     for(uint8_t m=MODE_STAB;m<=MODE_POS;m++) {
         exercise(100,m);
         exercise(0xffffff00U,m);

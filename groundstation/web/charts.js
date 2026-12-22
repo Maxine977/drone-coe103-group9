@@ -1,26 +1,83 @@
 'use strict';
 
+// Group 35 has no validity flag. Use the most recent *preceding* snapshot
+// on the aircraft clock. Match the station display expiry in freshness.py.
+const xyExpiry = 2500;
+function xyEvent({name, values:v}, t) {
+    if (name === 'navigation') {
+        return {t, point:Number.isFinite(v.x_m) && Number.isFinite(v.y_m) ? [v.x_m,v.y_m] : null};
+    }
+    if (name === 'status' || name === 'barometer') return {t, valid:!!(v.flags & 1)};
+    if (name === 'flight' && v.schema === 1) return {t, valid:!!(v.control & 2)};
+    if (name === 'navigation_health') return {t, valid:v.horizontal_valid === 1};
+}
+
+// Each point stores [world X, world Y, fused]. Keep the board's dead
+// reckoning. Only missing coordinates or a telemetry gap split the path.
+function advanceXY(state, rows) {
+    const path = state.path;
+    for (const row of rows) {
+        if (row.point === null || row.t - state.lastPosition >= xyExpiry) {
+            if (path.at(-1)) path.push(null);
+        }
+        if ('valid' in row) {
+            state.valid = row.valid;
+            state.expiry = row.t + xyExpiry;
+        }
+        if (row.point) {
+            state.lastPosition = row.t;
+            const last = path.at(-1);
+            const fused = row.t < state.expiry ? state.valid : null;
+            if (!last || row.point[0] !== last[0] || row.point[1] !== last[1] || last[2] !== fused)
+                path.push([...row.point, fused]);
+        }
+    }
+}
+
 // Keep the XY trace for this session independently of the rolling plots.
 class TraceBuffer {
     end = null;
     rows = new Map();
     track = [];
-    addPosition({x_m:x, y_m:y}) {
-        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-        const last = this.track.at(-1);
-        if (last && x === last[0] && y === last[1]) return;
-        this.track.push([x,y]);
-        // Bound SVG work on long runs. Thin only the older half, keeping
-        // the start, the full time span and all recent positions.
-        if (this.track.length > 8192) {
-            this.track = this.track.filter((_,i) => i >= 4096 || i % 2 === 0);
+    xy = [];
+    archive = {path:[], expiry:-Infinity, lastPosition:-Infinity};
+    clearedAt = -Infinity;
+    clearTrack() {
+        const keep = this.track.at(-1);
+        this.track = keep ? [keep] : [];
+        this.clearedAt = this.end;
+        this.archive = {...this.xyState, path:this.track.slice()};
+        this.xy = [];
+    }
+    projectXY() {
+        // Recompute the rolling portion so late flags can reclassify points
+        // already seen in a previous HTTP batch. Older paths are final.
+        this.xy.sort((a,b) => a.t-b.t || Number('point' in a)-Number('point' in b));
+        const n = lowerBound(this.xy, this.end - 60000);
+        if (n) advanceXY(this.archive, this.xy.splice(0,n));
+        if (this.archive.path.length > 8192) {
+            // Do not turn an isolated inertial segment into a fused line.
+            const old = this.archive.path.splice(0,4096);
+            const thin = old.filter((p,i) => !p || !(i % 2) ||
+                old[i-1]?.[2] !== p[2] || old[i+1]?.[2] !== p[2]);
+            this.archive.path = thin.concat(this.archive.path).slice(-8192);
         }
+        const current = {...this.archive, path:this.archive.path.slice()};
+        advanceXY(current, this.xy);
+        advanceXY(current, [{t:this.end}]);
+        this.track = current.path;
+        this.xyState = {expiry:current.expiry, valid:current.valid, lastPosition:current.lastPosition};
     }
     add(batch) {
+        let changed = false;
         for (const row of batch) {
-            if (row.name === 'navigation') this.addPosition(row.values);
             const t = this.end == null ? row.sample_ms : this.end + ((row.sample_ms - this.end) | 0);
             this.end = Math.max(this.end ?? t, t);
+            const event = xyEvent(row,t);
+            if (event && t > this.clearedAt && t >= this.end-60000) {
+                this.xy.push(event);
+                changed = true;
+            }
             if (!this.rows.has(row.name)) this.rows.set(row.name, []);
             const list = this.rows.get(row.name);
             const sample = {t, values:row.values};
@@ -30,6 +87,8 @@ class TraceBuffer {
                 list.splice(i, Number(list[i]?.t === t), sample);
             }
         }
+        if (changed || (this.track.at(-1) && this.end - this.xyState.lastPosition >= xyExpiry))
+            this.projectXY();
         for (const list of this.rows.values()) {
             const drop = lowerBound(list, this.end - 60000);
             if (drop) list.splice(0, drop);
@@ -39,6 +98,10 @@ class TraceBuffer {
         const snapshot = new TraceBuffer();
         snapshot.end = this.end;
         snapshot.track = this.track.slice();
+        snapshot.xy = this.xy.slice();
+        snapshot.archive = {...this.archive, path:this.archive.path.slice()};
+        snapshot.clearedAt = this.clearedAt;
+        snapshot.xyState = this.xyState;
         for (const [key, rows] of this.rows) snapshot.rows.set(key, rows.slice());
         return snapshot;
     }

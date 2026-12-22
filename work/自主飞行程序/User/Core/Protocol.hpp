@@ -8,6 +8,9 @@ namespace g9 {
 namespace wire {
 enum { FrameSize = 32, PayloadSize = 18, Version = 1 };
 
+// Upper half of the original Hello capability word, distinct from wire version.
+enum { FirmwareVersion = (1 << 12) | (0 << 8) | 24 };
+
 enum Kind { Request = 0x90, Result = 0x91, Telemetry = 0x92, Stream = 0x93 };
 
 enum Type {
@@ -52,7 +55,8 @@ enum Type {
     ScopeGyro = 57,
     FlowHealthGroup = 58,
     ZeroHealthGroup = 59,
-    FlightGroup = 60
+    FlightGroup = 60,
+    ControllerGroup = 61
 };
 
 enum ResultCode {

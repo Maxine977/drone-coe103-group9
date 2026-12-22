@@ -25,6 +25,8 @@ class Parameters:
     imu_position_m: tuple=(0.,.0033,0.)
     imu_to_flow_m: tuple=(-.018,-.0063,.012)
     imu_to_range_m: tuple=(-.018,.0006,.012)
+    # Unit force directions in FRD, one per motor. Reaction torque opposes the axis.
+    thrust_axes: tuple=((0.,0.,-1.),)*4
     reaction_signs: tuple=(1,-1,-1,1)
     thrust_coefficients: tuple=(1.4e-8,)*4 # N/(rad/s)^2
     torque_coefficients: tuple=(1.0e-10,)*4 # N m/(rad/s)^2
@@ -65,7 +67,11 @@ class Parameters:
         if np.min(self.motor_tau_s)<.001:raise ValueError('Motor time constants below 1ms unsupported')
         signs=np.asarray(self.reaction_signs)
         if signs.shape!=(4,) or not np.isin(signs,[-1,1]).all():raise ValueError('Four reaction signs required')
-        allocation=np.vstack((np.ones(4),-positions[:,1],positions[:,0],signs*np.asarray(self.torque_coefficients)/self.thrust_coefficients))
+        axes=np.asarray(self.thrust_axes,dtype=float)
+        if axes.shape!=(4,3) or not np.allclose(np.linalg.norm(axes,axis=1),1.,atol=1e-8,rtol=0) or np.any(axes[:,2]>=0):
+            raise ValueError('Four upward unit thrust axes required')
+        moments=np.cross(positions,axes)-axes*(signs*np.asarray(self.torque_coefficients)/self.thrust_coefficients)[:,None]
+        allocation=np.vstack((-axes[:,2],moments.T))
         if np.linalg.matrix_rank(allocation)!=4:raise ValueError('Rotor layout cannot independently control thrust and three torques')
         for key in ('linear_drag_kg_s','angular_drag_nms','gyro_bias_rad_s','accel_bias_g','magnetic_world',
                     'imu_position_m','imu_to_flow_m','imu_to_range_m'):
@@ -92,6 +98,9 @@ class RigidBody:
         self.ranger=self.imu+self.p.imu_to_range_m
         self.J=np.asarray(self.p.inertia_kg_m2);self.invJ=np.linalg.inv(self.J);self.positions=np.asarray(self.p.rotor_positions_m)
         self.kf=np.asarray(self.p.thrust_coefficients);self.km=np.asarray(self.p.torque_coefficients)*self.p.reaction_signs
+        axes=np.asarray(self.p.thrust_axes)
+        self.force_map=(axes*self.kf[:,None]).T
+        self.torque_map=(np.cross(self.positions,axes)*self.kf[:,None]-axes*self.km[:,None]).T
         self.motor_tau=np.asarray(self.p.motor_tau_s);self.linear_drag=np.asarray(self.p.linear_drag_kg_s);self.angular_drag=np.asarray(self.p.angular_drag_nms)
         self.impacts=0;self.thrust=0.
     def rotor_target(self,pwm,voltage):
@@ -100,8 +109,11 @@ class RigidBody:
         duty=np.clip((np.clip(pwm/100,0,1)-self.p.duty_deadband)/(1-np.asarray(self.p.duty_deadband)),0,1)
         return np.asarray(self.p.maximum_speed_rad_s)*duty**self.p.speed_exponent*(voltage/self.p.nominal_voltage)**self.p.voltage_speed_exponent
     def wrench(self,speeds):
-        squared=np.asarray(speeds)**2;forces=np.zeros((4,3));forces[:,2]=-self.kf*squared
-        return float(np.sum(-forces[:,2])),np.cross(self.positions,forces).sum(axis=0)+np.array([0.,0.,self.km@squared])
+        force,torque=self.body_wrench(speeds)
+        return float(-force[2]),torque
+    def body_wrench(self,speeds):
+        squared=np.asarray(speeds)**2
+        return self.force_map@squared,self.torque_map@squared
     def step(self,pwm,dt=.001,voltage=None,wind=(0,0,0),force=(0,0,0),torque=(0,0,0)):
         if not math.isfinite(dt) or not 0<dt<=.002:raise ValueError('Rigid-body integration requires 0<dt<=2ms')
         wind,force,torque=(np.asarray(x,dtype=float) for x in (wind,force,torque))
@@ -109,11 +121,13 @@ class RigidBody:
         target=self.rotor_target(pwm,self.p.nominal_voltage if voltage is None else voltage)
         half=target+(self.rotor_speed-target)*np.exp(-.5*dt/self.motor_tau)
         self.rotor_speed=target+(self.rotor_speed-target)*np.exp(-dt/self.motor_tau)
-        thrust,tau=self.wrench(half);self.thrust=thrust;tau+=torque
+        thrust,tau=self.body_wrench(half)
+        self.thrust=float(-thrust[2])
+        tau+=torque
         def angular(w):return self.invJ@(tau-np.cross(w,self.J@w)-self.angular_drag*w)
         middle=self.omega+.5*dt*angular(self.omega);next_omega=self.omega+dt*angular(middle)
         qmid=multiply(self.q,increment(middle*.5*dt));rotation=matrix(qmid)
-        base=np.array([0.,0.,G])+(-thrust*rotation[:,2]+force)/self.p.mass_kg
+        base=np.array([0.,0.,G])+(rotation@thrust+force)/self.p.mass_kg
         a0=base-self.linear_drag*(self.velocity-wind)/self.p.mass_kg
         acceleration=base-self.linear_drag*(self.velocity+.5*dt*a0-wind)/self.p.mass_kg
         old_velocity=self.velocity.copy();self.position+=self.velocity*dt+.5*acceleration*dt*dt;self.velocity+=acceleration*dt

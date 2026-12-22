@@ -30,28 +30,29 @@ enum StopCause {
 };
 
 enum {
-    LaunchWindowMs = 1300,
-    LaunchRcMs = 200,
+    LaunchMax = 80,
+    AutoLaunchMax = 88,
+    AutoLaunchStep = 2, /* percentage points per 8 ms climb update */
+    FlightMax = 90,
+    BlindDutyBudget = LaunchMax * LaunchMax * 1300,
     RawBaroMs = 64,
     RawRangeMs = 100,
     SafeLandMs = 30000,
     LimitedMs = 2000,
-    HorizontalGraceMs = 120,
     ContactTicks = 63,
-    LaunchMax = 72,
     LimitedMax = 30
 };
 
 typedef struct {
-    uint32_t entered_ms, started_ms;
-    uint32_t horizontal_lost_since;
+    uint32_t entered_ms, started_ms, blind_duty;
     float pad_baro;
     volatile uint8_t phase, selected, mode, cause, stop;
-    uint8_t launch_allowed, contact_ticks, transitions, horizontal_lost;
+    uint8_t launch_allowed, contact_ticks, transitions;
+    uint8_t auto_launch, takeover, spool_up;
 } FlightSupervisor;
 
 typedef struct {
-    uint32_t now, rc_age, baro_age, range_age;
+    uint32_t now, baro_age, range_age;
     float height, range, baro, climb;
     int8_t lift;
     uint8_t connected, low, vertical, range_valid, horizontal, mission, landing;
@@ -81,17 +82,19 @@ static inline void flight_stop (FlightSupervisor *f, uint32_t now, enum StopCaus
 
 static inline void flight_prepare (FlightSupervisor *f, uint32_t now) {
     f->stop = StopNone;
-    f->horizontal_lost = 0;
+    f->takeover = 0;
     enter_phase (f, now, PhaseReady, CauseNone);
 }
 
 static inline void flight_start (FlightSupervisor *f, uint32_t now, uint8_t autonomous,
                                  uint8_t blind, float baro) {
     f->started_ms = now;
+    f->blind_duty = 0;
     f->pad_baro = baro;
-    f->horizontal_lost = 0;
     f->mode = autonomous ? MODE_POS : f->selected;
-    f->launch_allowed = !autonomous && f->mode != MODE_STAB && blind;
+    f->launch_allowed = f->mode != MODE_STAB && blind;
+    f->auto_launch = autonomous && blind;
+    f->spool_up = autonomous;
     enter_phase (f, now, PhaseTakeoff, CauseNone);
 }
 
@@ -99,12 +102,14 @@ static inline uint8_t flight_protected (const FlightSupervisor *f) {
     return f->phase == PhaseLimited || f->phase == PhaseSafeLand || f->phase == PhaseInertial;
 }
 
-/* A held stick is never permission to enter direct throttle. Only a manual
- * liftoff starting in a live range blind zone can use inertial velocity.
+/* A held stick is never permission to enter direct throttle. Only a liftoff
+ * starting in a live range blind zone can use inertial velocity.
+ * connected already applies the configured RC watchdog (parameter 16).
  * The initial 32 ms exclude publications from the pre-launch datum. */
 static inline uint8_t can_bridge (const FlightSupervisor *f, const FlightInput *in) {
-    return f->launch_allowed && in->connected && !in->low && in->lift > 10 &&
-           in->rc_age <= LaunchRcMs && in->baro_age <= RawBaroMs && in->range_age <= RawRangeMs &&
+    uint8_t request = f->auto_launch ? in->mission && !in->landing : in->lift > 10;
+    return f->launch_allowed && in->connected && !in->low && request &&
+           in->baro_age <= RawBaroMs && in->range_age <= RawRangeMs &&
            in->range >= 0 && in->range < .20f && in->height >= -.10f && in->height < .15f &&
            in->climb > -.6f && in->climb < .8f &&
            (f->phase == PhaseInertial || in->baro < f->pad_baro - .20f);
@@ -123,16 +128,27 @@ static inline enum StopCause flight_step (FlightSupervisor *f, const FlightInput
     }
 
     uint32_t age = now - f->started_ms;
-    if (age >= LaunchWindowMs || f->mode == MODE_STAB ||
-        (age > 32 && (in->height >= .15f || in->range_valid)))
+    /* Blind starts have no recent accepted range at arming. Never promote
+     * an expired observation, a baro-only estimate or elapsed time to a fix. */
+    if (in->range_valid || f->mode == MODE_STAB) f->launch_allowed = 0;
+    if (f->launch_allowed &&
+        (f->blind_duty >= BlindDutyBudget || in->range >= .20f ||
+         (age > 32 && (in->height < -.10f || in->height >= .15f ||
+                       in->climb <= -.6f || in->climb >= .8f)) ||
+         (f->auto_launch && in->connected && !in->low && (in->landing || !in->mission)))) {
         f->launch_allowed = 0;
+        enter_phase (f, now, PhaseLimited, in->low ? CauseBattery :
+                     !in->connected ? CauseRadio : CauseVertical);
+        return StopNone;
+    }
     if (f->mode != MODE_STAB && !in->vertical) {
         if (can_bridge (f, in)) {
             enter_phase (f, now, PhaseInertial, CausePressure);
             return StopNone;
         }
         f->launch_allowed = 0;
-        enter_phase (f, now, PhaseLimited, CauseVertical);
+        enter_phase (f, now, PhaseLimited, in->low ? CauseBattery :
+                     !in->connected ? CauseRadio : CauseVertical);
         return StopNone;
     }
     if (!in->connected || in->low || f->phase == PhaseSafeLand) {
@@ -145,26 +161,15 @@ static inline enum StopCause flight_step (FlightSupervisor *f, const FlightInput
         return StopNone;
     }
 
-    uint8_t reason = f->cause == CauseHorizontal ? CauseHorizontal : CauseNone;
-    if (!in->mission && f->mode == MODE_POS && age > 32 && in->height > .20f) {
-        if (in->horizontal) {
-            f->horizontal_lost = 0;
-        } else if (!f->horizontal_lost) {
-            f->horizontal_lost = 1;
-            f->horizontal_lost_since = now;
-        } else if (now - f->horizontal_lost_since >= HorizontalGraceMs) {
-            f->mode = MODE_ALT;
-            f->horizontal_lost = 0;
-            reason = CauseHorizontal;
-        }
-    } else {
-        f->horizontal_lost = 0;
-    }
+    // Optical availability changes the feedback source, not the selected
+    // pilot mode. Reacquisition clears the indication without a key press.
+    uint8_t reason = !in->mission && f->mode == MODE_POS && !in->horizontal &&
+                     in->height > .20f ? CauseHorizontal : CauseNone;
     if (in->landing || (!in->mission && (f->mode == MODE_STAB ? in->lift <= 0 : in->lift < 0))) {
         f->launch_allowed = 0;
         enter_phase (f, now, PhaseDescent, in->landing ? CauseMission : reason);
     } else if ((f->phase == PhaseTakeoff || f->phase == PhaseInertial) &&
-               (age <= 32 || (in->height < .15f && age < LaunchWindowMs))) {
+               (f->launch_allowed || age <= 32 || in->height < .15f)) {
         enter_phase (f, now, PhaseTakeoff, reason);
     } else {
         enter_phase (f, now, PhaseFlight, reason);

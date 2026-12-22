@@ -30,9 +30,10 @@ bool Configuration::describe (uint16_t p, ParameterInfo& d) {
     if (p <= 20) {
         static const float low[20] = {.05f, .02f, .05f, .05f, .05f, .1f, .0001f, -3, 0, 0,
                                       0,    5,    -pi,  3,    2.6f, 200, -.1f,   0,  0, 0};
-        static const float high[20] = {3, .5f,   1,  .5f,  .5f,  3,    .01f, 3,  30, 255,
+        static const float high[20] = {3, MissionMaxSpeed, 1, MissionMaxSpeed, MissionMaxSpeed,
+                                       3, .01f, 3, 30, 255,
                                        1, 20000, pi, 3.8f, 3.5f, 1000, .1f,  80, 1,  1};
-        static const float initial[20] = {.8f,       .2f, .3f, .15f, .2f, .8f, .002131944f,
+        static const float initial[20] = {.8f, MissionMaxSpeed, .3f, MissionMaxSpeed, .2f, .8f, .002131944f,
                                           1.526887f, 8,   25,  0,    50,  0,   3.25f,
                                           2.8f,      500, 0,   48,   0,   0};
         unsigned n = p - 1U;
@@ -52,14 +53,14 @@ bool Configuration::describe (uint16_t p, ParameterInfo& d) {
         d.max_val = offset < 3 ? (p >= 64 ? 32768.0f : .5f) : 100.0f;
         d.initial = (offset == 3 || offset == 7 || offset == 11) ? 1.0f : 0.0f;
     } else {
-        static const float initial[27] = {.15f, .1f,  0, .15f, .1f,  0, .3f,  0, 0,
+        static const float initial[27] = {.055f, .04f, .0012f, .055f, .04f, .0012f, .3f,  0, 0,
                                           3,    0,    0, 3,    0,    0, 6,    0, 0,
-                                          .04f, .005f, 0, .04f, .005f, 0, 1.5f, 2, .1f};
+                                          .015f, .001f, 0, .015f, .001f, 0, 1.5f, 2, .1f};
         d.min_val = 0;
         d.max_val = ((p - 96U) % 3U == 2U) ? 5.0f : 20.0f;
         d.initial = initial[p - 96U];
         if (p >= 114 && p <= 119) {
-            static const float horizontal_max[6] = {.04f, .01f, .001f, .04f, .01f, .001f};
+            static const float horizontal_max[6] = {.02f, .003f, .001f, .02f, .003f, .001f};
             d.max_val = horizontal_max[p - 114U];
         }
     }
@@ -162,8 +163,27 @@ bool Configuration::read_ver (const uint8_t *b, uint16_t schema) {
         uint32_t bits = wire::get32 (b + i * 4);
         memcpy (cand.value + i, &bits, 4);
     }
-    // Earlier firmware allowed substantially larger horizontal gains. Cap
-    // only those six values during load so stored calibration stays intact.
+    // Upgrade the original pair together. Preserve slower custom profiles
+    // and prevent a formerly valid speed from discarding calibration.
+    if (cand.value[1] == .2f && cand.value[3] == .15f)
+        cand.value[1] = cand.value[3] = MissionMaxSpeed;
+    for (unsigned i = 1; i <= 4; ++i)
+        if (i != 2 && cand.value[i] > MissionMaxSpeed && cand.value[i] <= .5f)
+            cand.value[i] = MissionMaxSpeed;
+    // Old shipped rate profiles persist across a flash. Migrate only the
+    // original roll/pitch defaults, retaining explicit custom tuning.
+    for (uint16_t p = 96; p <= 99; p += 3) {
+        float *axis = cand.value + index (p);
+        if ((axis[0] == .15f && axis[1] == .1f && axis[2] == 0) ||
+            (axis[0] == .04f && (axis[1] == .6f || axis[1] == .08f) && axis[2] == .0016f)) {
+            for (unsigned j = 0; j < 3; ++j) {
+                ParameterInfo d;
+                describe (uint16_t (p + j), d);
+                axis[j] = d.initial;
+            }
+        }
+    }
+    // Cap legacy horizontal gains on load so saved profiles retain safe limits.
     for (uint16_t p = 114; p <= 119; ++p) {
         ParameterInfo d;
         describe (p, d);

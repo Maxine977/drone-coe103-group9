@@ -11,6 +11,7 @@ static unsigned transactions,fail_transaction,failed_chip,spi_transactions,fail_
 static unsigned step,index_,device;static uint8_t address,reg,bus_fault,corrupt_reg=255,corrupt_device;
 static uint8_t timeout_qmi,timeout_baro,timeout_mag;
 static uint8_t range_failure,range_mode=2;
+static unsigned range_probes,range_late,range_started,flow_probes,flow_late;
 static uint8_t reading;
 void MyI2C_Init(void){}
 void MyI2C2_Init(void){}
@@ -44,6 +45,7 @@ void MySPI_Stop(void){}
 uint8_t MySPI_GetFault(void){return spi_fault;}
 uint8_t MySPI_SwapByte(uint8_t b){
     if(spi_step++==0){spi_address=b&127;spi_write=b>>7;return 0;}
+    if(!spi_write && bank==0 && spi_address==0 && ++flow_probes<=flow_late)return 255;
     if(spi_fault)return 255;
     if(spi_write){if(spi_address==0x7f)bank=b;else if(!spi_corrupt||spi_address!=0x5b)optical[bank][spi_address]=b;return 0;}
     return optical[bank][spi_address];
@@ -51,8 +53,8 @@ uint8_t MySPI_SwapByte(uint8_t b){
 void Delay_ms(uint32_t n){wait_ms+=n;}
 void Perf_DelayUs(uint32_t n){(void)n;}
 void Perf_DelayCycles(uint32_t n){(void)n;}
-#define VL53L1X_GetSensorId(a,p) (*(p)=0xeacc,0)
-#define VL53L1X_SensorInit(...) range_failure
+#define VL53L1X_GetSensorId(a,p) (*(p)=++range_probes<=range_late?0xffff:0xeacc,0)
+#define VL53L1X_SensorInit(...) (++range_started,range_failure)
 #define VL53L1X_GetDistanceMode(a,p) (*(p)=range_mode,0)
 #define VL53L1X_GetTimingBudgetInMs(a,p) (*(p)=33,0)
 #define VL53L1X_GetInterMeasurementInMs(a,p) (*(p)=40,0)
@@ -74,13 +76,15 @@ static void reset_model(void){
     chip[1][16]=3;chip[1][17]=0x20;chip[1][19]=0x18;chip[1][20]=0xbc;chip[1][21]=0xd0;
     optical[0][0]=0xa2;optical[0][0x5f]=0x5d;
     transactions=fail_transaction=spi_transactions=fail_spi=wait_ms=spi_corrupt=0;
+    range_probes=range_late=range_started=flow_probes=flow_late=0;
     corrupt_reg=255;timeout_qmi=timeout_baro=timeout_mag=bank=0;
 }
 int main(void){
     reset_model();PAA3905_Init();SensorHub_Init();
     assert(Sensors.imu_ready&&Sensors.baro_ready&&Sensors.mag_ready&&Sensors.flow_ready);
     assert(Sensors.sample_seen==0);
-    assert(wait_ms>=41 && !PAA3905_InitFault());
+    assert(wait_ms>=41 && !PAA3905_InitFault() && !Sensors.range_boot && !Sensors.flow_boot);
+    assert(Sensors.range_ready && range_probes==1 && range_started==1);
     assert(chip[0][3]==0x33&&chip[0][4]==0x73&&chip[0][6]==0x77&&chip[0][8]==0x83);
     unsigned total=transactions,spi_total=spi_transactions;
     float p=7,t=8;assert(SPA06_GetDataChecked(&p,&t)&&p==101325&&t==25);
@@ -90,7 +94,9 @@ int main(void){
         assert(Sensors.sample_seen==0);
         assert(failed_chip==0?!Sensors.imu_ready:failed_chip==1?!Sensors.baro_ready:!Sensors.mag_ready);
     }
-    for(unsigned i=1;i<=spi_total;++i){reset_model();fail_spi=i;PAA3905_Init();assert(!PAA3905_IsReady());}
+    reset_model();fail_spi=1;PAA3905_Init();SensorHub_Init();
+    assert(Sensors.flow_ready&&Sensors.flow_boot==1&&!PAA3905_InitFault());
+    for(unsigned i=2;i<=spi_total;++i){reset_model();fail_spi=i;PAA3905_Init();assert(!PAA3905_IsReady());}
     reset_model();spi_corrupt=1;PAA3905_Init();assert(!PAA3905_IsReady()&&PAA3905_InitFault()==5);
     reset_model();optical[0][0]=0;PAA3905_Init();assert(!PAA3905_IsReady()&&PAA3905_InitFault()==2);
     reset_model();optical[0][0x5f]=0;PAA3905_Init();assert(!PAA3905_IsReady()&&PAA3905_InitFault()==4);
@@ -106,7 +112,16 @@ int main(void){
     reset_model();memset(chip[1]+16,255,21);SensorHub_Init();assert(!Sensors.baro_ready);
     reset_model();SensorHub_Init();assert(Sensors.baro_ready);chip[1][13]=0;SensorHub_Init();
     assert(!Sensors.baro_ready&&!SPA06_GetDataChecked(&p,&t)); // old calibration cannot survive failed re-init
-    reset_model();range_failure=1;SensorHub_Init();assert(!Sensors.range_ready);range_failure=0;
-    reset_model();range_mode=1;SensorHub_Init();assert(!Sensors.range_ready);range_mode=2;
+    reset_model();range_failure=1;SensorHub_Init();assert(!Sensors.range_ready&&Sensors.range_boot==2);range_failure=0;
+    reset_model();range_mode=1;SensorHub_Init();assert(!Sensors.range_ready&&Sensors.range_boot==3);range_mode=2;
+    for(unsigned f=0;f<=3;++f)for(unsigned r=0;r<=3;++r){
+        reset_model();flow_late=f;range_late=r;PAA3905_Init();SensorHub_Init();
+        assert(Sensors.flow_ready==(f<3)&&Sensors.range_ready==(r<3)&&Sensors.sample_seen==0);
+        assert(Sensors.flow_boot==(f?2:0)&&Sensors.range_boot==(r?1:0));
+        assert(PAA3905_InitFault()==(f==3?2:0));
+        assert(spi_transactions==(f==3?3:spi_total+f));
+        assert(range_probes==(r==3?3:r+1)&&range_started==(r<3));
+        assert(wait_ms<=201&&Sensors.imu_ready&&Sensors.mag_ready&&Sensors.baro_ready);
+    }
     printf("PASS sensor startup: %u I2C and %u SPI failure sites, readbacks, calibration and timeouts\n",total,spi_total);return 0;
 }

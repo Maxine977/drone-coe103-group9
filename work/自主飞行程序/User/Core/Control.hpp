@@ -18,7 +18,8 @@ public:
     Pid () { reset (); }
 
     void reset (float meas = 0, float init_out = 0);
-    float update (float target, float meas, float dt, bool sum_on = true);
+    float update (float target, float meas, float dt, bool sum_on = true,
+                  float integral_limit = 0);
     void track (float applied, float dt); // downstream mixer saturation feedback
     // Exposed for the C ABI state adapter; never shared between controllers.
     float prev_meas;
@@ -33,11 +34,14 @@ struct MixResult {
 
 MixResult mix (float throttle, float roll, float pitch, float yaw);
 
+const float MissionMaxSpeed = .4f;
+
 struct PositionConfig {
     float kp, speed, acc, climb, descent, alt_kp;
 
     PositionConfig ()
-        : kp (.8f), speed (.2f), acc (.3f), climb (.15f), descent (.20f), alt_kp (.8f) {}
+        : kp (.8f), speed (MissionMaxSpeed), acc (.3f), climb (MissionMaxSpeed),
+          descent (.20f), alt_kp (.8f) {}
 
     bool valid () const;
 };
@@ -51,7 +55,8 @@ public:
 
     PositionControl () { reset (); }
 
-    bool update (const Vec3& position, const Vec3& target, float yaw, float dt);
+    bool update (const Vec3& position, const Vec3& target, float yaw, float dt,
+                 const Vec3* velocity = 0, const Vec3* leg_start = 0, bool joining = false);
 };
 
 float fwd_limit (float range, float margin, float brake, float lag);

@@ -1,6 +1,12 @@
 #ifndef G9_FLIGHT_CORE_H
 #define G9_FLIGHT_CORE_H
 #include <stdint.h>
+/* Bound AC6 LTO code growth when combining large ISR and foreground stages. */
+#if defined(__ARMCOMPILER_VERSION)
+#define FC_STAGE __attribute__ ((noinline))
+#else
+#define FC_STAGE
+#endif
 /* An unmodified board project must also fit below the configuration pages. */
 #if defined(STM32F10X_MD) && !G9_BENCH_CAPTURE && !defined(G9_DELAYED_NAV) &&                      \
     !defined(G9_COMPACT_NAV)

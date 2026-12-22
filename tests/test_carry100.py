@@ -104,3 +104,20 @@ class CarryTest(unittest.TestCase):
                     self.send(x,y)
             self.assertEqual(len(self.route.points),count)
         self.assertEqual(self.route.points[-1]['xy_mm'],(4200,1060))
+
+    def test_face_legs_wrap_and_wait(self):
+        route = Route(face_legs=True)
+        for i,(x,y) in enumerate(ROUTE):
+            for j in range(600):
+                self.n += 1
+                yaw = (179 + max(0,i-1)*90 + 180)%360-180
+                if i==2 and j<30:
+                    yaw=179
+                pt=route.push(Sample(10*self.n,self.n,x*1000,y*1000,980,
+                                    0,0,0,0,yaw,12,100,True,True))
+                if i==2 and j==29:
+                    self.assertEqual(len(route.turns),1)
+                if pt:
+                    break
+        self.assertTrue(route.summary()['complete'])
+        self.assertEqual([r['yaw_deg'] for r in route.turns],[179,-91,-1,89])

@@ -122,6 +122,7 @@ static void missionFlight(float yaw,bool triangle) {
         m.update(in,.008f);seen|=1U<<unsigned(m.state);
         CHECK(m.state!=Fault);
         Vec3 world=to_world(m.control.body_cmd,in.yaw);
+        in.yaw=wrap(in.yaw+.04f*wrap(m.yaw_ref-in.yaw));
         in.velocity=in.velocity+(world-in.velocity)*(.008f/.25f);
         in.position=in.position+in.velocity*.008f;
         if(in.position.z<=.04f) {in.position.z=.04f;in.velocity.z=0;}
@@ -178,6 +179,42 @@ static void missionGuidance() {
     for(int j=0;j<150;++j)m.update(in,.008f);
     CHECK(m.control.world_cmd.y<-.15f&&m.control.world_cmd.x>0);
 }
+static void legHeadings() {
+    Mission m; MissionPlan p; p.count=1; p.waypoint[0]=Vec3(0,2,1);
+    MissionInput in; in.valid_xy=in.valid_z=true; in.position=Vec3(1,-2,1);
+    CHECK(m.configure(p)&&m.start(in));
+    for(int i=0;i<100;++i)m.update(in,.008f);
+    CHECK(m.yaw_ref>0&&m.yaw_ref<=.123f&&m.control.world_cmd.norm()<.001f);
+    Mission stuck=m;
+    for(int i=0;i<1500;++i)stuck.update(in,.008f);
+    CHECK(stuck.state==Fault && stuck.reason==Timeout);
+    float paused=m.yaw_ref;
+    in.valid_xy=false; m.update(in,.008f);
+    CHECK(m.state==Hold&&m.yaw_ref==paused);
+    in.valid_xy=true;
+    for(int i=0;i<600;++i){
+        in.yaw=m.yaw_ref; m.update(in,.008f);
+        if(fabsf(wrap(in.yaw-pi/2))>.071f)CHECK(m.control.world_cmd.norm()<.001f);
+    }
+    CHECK(m.state==Track&&near(m.yaw_ref,pi/2)&&m.control.body_cmd.x>.3f);
+    in.position=m.target;
+    for(int i=0;i<500&&m.state!=Return;++i)m.update(in,.008f);
+    CHECK(m.state==Return);
+    for(int i=0;i<1000;++i){in.yaw=m.yaw_ref;m.update(in,.008f);}
+    CHECK(near(m.yaw_ref,-pi/2)&&m.control.body_cmd.x>.3f);
+    in.position=m.target;
+    for(int i=0;i<80;++i)m.update(in,.008f);
+    CHECK(m.state==Land&&near(m.yaw_ref,-pi/2));
+    m.stop();p.waypoint[0]=Vec3(-2,-.2f,1);
+    in.position=Vec3(0,0,1); in.yaw=pi-.1f;
+    CHECK(m.configure(p)&&m.start(in));
+    for(int i=0;i<120;++i){
+        float before=m.yaw_ref; in.yaw=before; m.update(in,.008f);
+        CHECK(fabsf(wrap(m.yaw_ref-before))<.0043f);
+    }
+    CHECK(m.yaw_ref< -3 && m.control.body_cmd.x>0);
+}
+
 static void waypointRecovery() {
     // Equal tangential damping in both directions at a corner.
     for(int d=-1;d<=1;d+=2) {
@@ -195,6 +232,7 @@ static void waypointRecovery() {
     // Inject the recorded overshoot just after the corner, independent of dwell length.
     for(int i=0;i<450 && m.completed==0;++i)m.update(in,.008f);
     CHECK(m.state==Track&&m.index==1&&m.completed==1);
+    for(int i=0;i<500 && m.control.world_cmd.y<=0;++i){in.yaw=m.yaw_ref;m.update(in,.008f);}
     in.position=Vec3(4.926f,3.788f,.998f);in.velocity=Vec3(.019f,.153f,.001f);
     m.update(in,.008f);
     in.position=Vec3(4.925f,3.797f,.998f);in.velocity=Vec3(.002f,.09f,0);
@@ -208,6 +246,8 @@ static void waypointRecovery() {
     in.position=m.target;in.velocity=Vec3();
     for(int i=0;i<450 && m.completed==1;++i)m.update(in,.008f);
     CHECK(m.state==Track&&m.index==2&&m.completed==2);
+    for(int i=0;i<500 && m.control.world_cmd.x>=0;++i){in.yaw=m.yaw_ref;m.update(in,.008f);}
+    in.yaw=0;
     in.position=Vec3(5.31f,3.5f,1);m.update(in,.008f);
     CHECK(m.state==Track&&m.control.world_cmd.x<0);
     // A zero-length return at home gets the same recovery circle.
@@ -461,6 +501,7 @@ int main() {
     tilt_memory();
     test_baro_weight();
     missionGuidance();
+    legHeadings();
     waypointRecovery();
     reference();controls();estimation();missionFlight(0,false);missionFlight(pi/2,false);missionFlight(-pi*.7f,true);missionFaults();
     printf("PASS %u checks. Static object sizes: Attitude=%lu Navigation=%lu Mission=%lu bytes (host ABI).\n",checks,

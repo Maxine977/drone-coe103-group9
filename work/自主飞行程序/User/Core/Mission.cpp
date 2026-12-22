@@ -51,6 +51,7 @@ void Mission::reset () {
     stop_mot = false;
     hold_touchdown = true;
     acquired = false;
+    turning = false;
 }
 
 bool Mission::configure (const MissionPlan& p) {
@@ -150,13 +151,19 @@ void Mission::next_leg () {
     if (index >= plan.count) {
         target = Vec3 (origin.x, origin.y, plan.cruise_z);
         enter (Return);
-        return;
+    } else {
+        // XY is relative to launch. Height is absolute above the floor.
+        const Vec3& pt = plan.waypoint[index];
+        target = Vec3 (origin.x + pt.x, origin.y + pt.y, pt.z);
+        enter (Track);
     }
-
-    // Only x and y are relative to takeoff. Height is measured from the ground.
-    const Vec3& pt = plan.waypoint[index];
-    target = Vec3 (origin.x + pt.x, origin.y + pt.y, pt.z);
-    enter (Track);
+    // Use planned endpoints, including the implicit return. A final point
+    // at launch gives no new bearing. Keep the last heading for descent.
+    const Vec3& from = index ? leg_src : origin;
+    if (planar_distance (target, from) < .001f) return;
+    leg_yaw = atan2f (target.y - from.y, target.x - from.x);
+    turning = fabsf (wrap (leg_yaw - yaw_ref)) > 4 * pi / 180;
+    if (!turning) yaw_ref = leg_yaw;
 }
 
 void Mission::lose_horizontal (bool ground_start) {
@@ -260,6 +267,27 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
         (state == Dwell || (planar_distance (in.position, leg_src) > recovery &&
                             !in_path (in.position))))
         return fault (Envelope);
+    // Keep the field frame fixed. Steer about the departure point before
+    // allowing progress, with the angle loop at most 7 degrees ahead.
+    if (turning) {
+        if (state_sec > 12) return fault (Timeout);
+        float error = wrap (leg_yaw - in.yaw);
+        float step = dt * (pi / 6);
+        float next = yaw_ref + clamp (wrap (leg_yaw - yaw_ref), -step, step);
+        const float lead = 7 * pi / 180;
+        yaw_ref = wrap (in.yaw + clamp (wrap (next - in.yaw), -lead, lead));
+        stable_sec = fabsf (error) <= 4 * pi / 180 ? stable_sec + dt : 0;
+        if (stable_sec < .2f) {
+            if (planar_distance (in.position, leg_src) > recovery) return fault (Envelope);
+            Vec3 anchor = leg_src;
+            if (!index) anchor.z = plan.cruise_z;
+            if (!control.update (in.position, anchor, in.yaw, dt, &in.velocity)) fault (BadInput);
+            return;
+        }
+        turning = false;
+        yaw_ref = leg_yaw;
+        stable_sec = state_sec = 0;
+    }
     // Track the same centre throughout approach, confirmation and dwell.
     const Vec3* start = state == Takeoff ? 0 : (index == 0 ? &origin : &leg_src);
     if (!control.update (in.position, target, in.yaw, dt, &in.velocity, start, joining)) {

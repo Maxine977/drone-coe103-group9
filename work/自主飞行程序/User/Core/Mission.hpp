@@ -72,6 +72,8 @@ public:
 private:
     MissionState suspended;
     float suspended_sec;
+    float leg_yaw;
+    bool turning;
     void descend (const MissionInput& in, float dt);
     void next_leg ();
     void enter (MissionState s);

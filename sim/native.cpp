@@ -92,15 +92,21 @@ static void tick() {
     const float dt=.008f;
     Vec3 command=runState==2?Vec3(FC_State.command_forward,FC_State.command_right,FC_State.command_climb):Vec3();
     if(runState==2 && nowMs-rcMs>500U) {FC_StopMission();command=Vec3(0,0,-.15f);}
+    // Plant positions remain in the launch frame. Simulate a yaw servo
+    // and rotate its body-frame velocity commands and sensor samples.
+    float rate=runState==2 ? 6*wrap(FC_State.yaw_target-FC_State.yaw) : 0;
+    command=to_world(command,FC_State.yaw);
     acceleration=(command-velocity)*(1/.15f);velocity=velocity+acceleration*dt;position=position+velocity*dt;
     if(position.z<=.04f){position.z=.04f;velocity.z=0;acceleration.z=0;}
-    FC_Attitude(0,0,1,0,0,0,dt);FC_GyroSample(nowMs,0,0,0);
-    FC_PredictAt(-acceleration.x/9.80665f,-acceleration.y/9.80665f,1+acceleration.z/9.80665f,nowMs);
+    FC_Attitude(0,0,1,0,0,rate,dt);FC_GyroSample(nowMs,0,0,rate);
+    Vec3 a=to_body(acceleration,FC_State.yaw);
+    FC_PredictAt(-a.x/9.80665f,-a.y/9.80665f,1+a.z/9.80665f,nowMs);
     t.imu_ms=t.attitude_ms=t.rate_ms=t.velocity_ms=nowMs;t.sensor_seen|=1U;
     if(nowMs%40U==0&&!(faults&2U)) {FC_Range(position.z,nowMs);t.range=position.z;t.sensor_ms[1]=nowMs;t.sensor_seen|=2U;}
     if(nowMs%32U==0&&!(faults&4U)) {FC_Barometer(position.z-.04f,nowMs);t.baro_ms=nowMs;t.sensor_seen|=8U;t.baro_height=position.z-.04f;}
     if(!(faults&1U)) {
-        t.dx=count(flowX,-velocity.x*dt/(position.z*.002131944f));t.dy=count(flowY,-velocity.y*dt/(position.z*.002131944f));
+        Vec3 v=to_body(velocity,FC_State.yaw);
+        t.dx=count(flowX,-v.x*dt/(position.z*.002131944f));t.dy=count(flowY,-v.y*dt/(position.z*.002131944f));
         t.motion=(t.dx||t.dy)?0x80:0;t.flow_ms=nowMs;t.sensor_seen|=4U;t.flow_interval_ms=8;
         float mx,my;
         float mz;

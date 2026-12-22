@@ -218,7 +218,7 @@ static void motors_off (void) {
     apply_motors ();
 }
 
-static void reset_controllers (void) {
+FC_STAGE static void reset_controllers (void) {
     memset (&coast, 0, sizeof (coast));
     position_hold.active = 0;
     PID_ResetBank (&loops, Yaw);
@@ -515,7 +515,7 @@ static uint8_t pos_tilt_available (void) {
 
 // Keep only the velocity of the last observed track.  A lost position
 // cannot define a return point.  Evaluate once per navigation update.
-static void update_pos_brake (void) {
+FC_STAGE static void update_pos_brake (void) {
     coast.roll = coast.pitch = 0;
     if (!pos_tilt_available () || flight.phase != PhaseFlight) {
         coast.remaining = 0;
@@ -573,7 +573,7 @@ static uint8_t braking (void) {
 
 /* Run the position loop once per navigation update. For the approximate
  * speed loop v' = k (v_cmd - v), k/4 gives a critically damped hold. */
-static void hold_position (void) {
+FC_STAGE static void hold_position (void) {
     if (!position_hold.active) {
         position_hold.x = FC_State.x;
         position_hold.y = FC_State.y;
@@ -588,7 +588,7 @@ static void hold_position (void) {
     loops.axis[SpeedRight].Target = right / FlowUnitToMps;
 }
 
-static void pilot_targets (void) {
+FC_STAGE static void pilot_targets (void) {
     if (flight.mode == MODE_STAB) {
         Throttle = LV < 0 ? 0 : LV;
     } else {
@@ -843,7 +843,7 @@ static IRQ_STAGE void attitude_control (void) {
                 FC_State.mission_active || flight_protected (&flight) ? 0 : LH);
 }
 
-static void apply_controller_gains (void) {
+FC_STAGE static void apply_controller_gains (void) {
     float gains[LoopCount * 3];
     for (uint16_t i = 0; i < LoopCount * 3; ++i) gains[i] = FC_Parameter ((uint16_t)(96 + i));
     PID_Configure (&loops, gains);
@@ -1110,7 +1110,7 @@ static void radio_poll (uint32_t now) {
         ++RadioErrors;
 }
 
-static void link_foreground (uint32_t now) {
+FC_STAGE static void link_foreground (uint32_t now) {
     uint8_t byte, packet[32];
     if (ReplyPending || ExternalReplyPending) {
         uint8_t normal = ReplyPending != 0, source = normal ? ReplySource : ExternalReplySource,
@@ -1417,7 +1417,7 @@ static __attribute__ ((noinline)) void radio_receive (void) {
     }
 }
 
-static void flight_foreground (void) {
+FC_STAGE static void flight_foreground (void) {
     Perf_StackPoll ();
 #if G9_BENCH_CAPTURE
     Capture_Foreground ();

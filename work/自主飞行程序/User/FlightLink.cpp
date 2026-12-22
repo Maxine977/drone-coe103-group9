@@ -151,7 +151,7 @@ static uint8_t next_group () {
     return group;
 }
 
-uint8_t FL_StreamTick (uint32_t now) {
+FC_STAGE uint8_t FL_StreamTick (uint32_t now) {
     if (!stream.period) return 0;
     if (now - stream.renewed >= LeaseMs) {
         clear_stream ();
@@ -206,7 +206,7 @@ uint8_t FL_Process (const uint8_t bytes[32], uint8_t resp[32], uint32_t now, uin
     return FL_ProcessOn (bytes, resp, now, stopped, 1);
 }
 
-uint8_t FL_ProcessOn (const uint8_t bytes[32], uint8_t resp[32], uint32_t now, uint8_t stopped,
+FC_STAGE uint8_t FL_ProcessOn (const uint8_t bytes[32], uint8_t resp[32], uint32_t now, uint8_t stopped,
                       uint8_t source) {
     Frame q, r;
     if (!decode (bytes, q)) return 0;

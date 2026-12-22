@@ -403,7 +403,7 @@ void FC_CalibrateImu (float v[6]) {
     }
 }
 
-uint8_t FC_MagneticRaw (int16_t mx, int16_t my, int16_t mz, float dt) {
+FC_STAGE uint8_t FC_MagneticRaw (int16_t mx, int16_t my, int16_t mz, float dt) {
     bool calibrated = FC_Parameter (11) != 0;
     Vec3 m (mx, my, mz);
     if (calibrated) m = cfg.calibration (64).apply (m);
@@ -551,7 +551,7 @@ uint8_t FC_PredictAt (float ax, float ay, float az, uint32_t now) {
     return FC_BoardPredict (ax, ay, az, now, 0);
 }
 
-uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t stopped) {
+FC_STAGE uint8_t FC_BoardPredict (float ax, float ay, float az, uint32_t now, uint8_t stopped) {
     pad_sample (now, stopped != 0);
     const Vec3 d = att.q.down_body ();
     if (worker_on ()) {
@@ -711,7 +711,7 @@ void FC_FlowGap (void) {
     flow_vel.gap ();
 }
 
-uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t motion,
+FC_STAGE uint8_t FC_Flow (int16_t dx, int16_t dy, uint8_t quality, uint8_t obs, uint8_t motion,
                  uint32_t shutter, float dt, float gx, float gy, float gz, uint32_t now) {
     flow_res = 0;
     FlowSample s;
@@ -957,7 +957,7 @@ void FC_Refresh (uint32_t now) {
     FC_State.state_time = mission.state_sec;
 }
 
-uint8_t FC_StartMission (uint32_t now, uint8_t low) {
+FC_STAGE uint8_t FC_StartMission (uint32_t now, uint8_t low) {
     MissionInput i = input (now, true);
     i.low_bat = low != 0;
     if (pressure_first) i.position.z = i.velocity.z = 0;
@@ -990,7 +990,7 @@ void FC_StopMission (void) {
     FC_Refresh (FC_State.sample_ms);
 }
 
-void FC_MissionTick (uint32_t now, float dt, uint8_t low, uint8_t critical, uint8_t can_steer) {
+FC_STAGE void FC_MissionTick (uint32_t now, float dt, uint8_t low, uint8_t critical, uint8_t can_steer) {
     MissionInput i = input (now);
     i.low_bat = low != 0;
     i.crit_bat = critical != 0;

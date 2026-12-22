@@ -49,7 +49,10 @@ def center(samples):
 
 
 class Route:
-    def __init__(self, min_progress=.60):
+    def __init__(self, min_progress=.60, face_legs=False):
+        self.face_legs = face_legs
+        self.turns = []
+        self.aligned_since = None
         if not 0 < min_progress <= 1:
             raise ValueError('进度比例必须在 (0, 1] 内')
         self.min_progress = min_progress
@@ -79,6 +82,7 @@ class Route:
             # board clock and estimator keep running. Bound the actual gap.
             if elapsed > 150:
                 self.window.clear()
+                self.aligned_since = None
         else:
             self.first = s.time_ms
         self.previous = s
@@ -86,8 +90,22 @@ class Route:
         if not (s.horizontal and s.imu and s.age_ms <= 100 and 750 <= s.range_mm <= 1250
                 and min(s.x_mm, s.y_mm) > -32768):
             self.window.clear()
+            self.aligned_since = None
             return
         i = len(self.points)
+        if self.face_legs and i and len(self.turns)<i:
+            dx,dy = (u-v for u,v in zip(ROUTE[i], ROUTE[i-1]))
+            desired = self.points[0]['yaw_deg'] + math.degrees(math.atan2(dy,dx))
+            if abs((s.yaw_deg-desired+180)%360-180)>6:
+                self.aligned_since = None
+                return
+            if self.aligned_since is None:
+                self.aligned_since = s.time_ms
+            if s.time_ms-self.aligned_since < 200:
+                return
+            self.turns.append(dict(leg=i,time_ms=s.time_ms,yaw_deg=s.yaw_deg,
+                                   xy_mm=[s.x_mm,s.y_mm]))
+            self.aligned_since = None
         if i and not self.moving:
             last = self.points[-1]['xy_mm']
             # Require progress along the expected leg, without snapping the
@@ -114,6 +132,7 @@ class Route:
         xy = center(w)
         origin = self.points[0]['xy_mm'] if i else xy
         point = dict(index=i, target_m=ROUTE[i], start_ms=w[0].time_ms, end_ms=s.time_ms,
+                     yaw_deg=s.yaw_deg,
                      xy_mm=xy, laser_mm=median(a.range_mm for a in w), samples=len(w),
                      window_hz=1000*(len(w)-1)/(s.time_ms-w[0].time_ms),
                      estimate_minus_marker_mm=[a-b-1000*u for a,b,u in zip(xy,origin,ROUTE[i])])
@@ -125,14 +144,14 @@ class Route:
     def summary(self):
         span = self.previous.time_ms-self.first if self.previous else 0
         return dict(points=self.points, complete=len(self.points)==len(ROUTE),
-                    min_progress=self.min_progress,
+                    min_progress=self.min_progress,face_legs=self.face_legs,turns=self.turns,
                     received=self.samples, lost=self.lost, gaps=self.gaps,
                     received_hz=1000*(self.samples-1)/span if span else 0)
 
 
 def cue(index):
     import winsound
-    if index == 0:
+    if index <= 0:
         winsound.Beep(1200, 450)
     elif index == 4:
         for freq in (1400, 1000, 700):
@@ -141,8 +160,8 @@ def cue(index):
         winsound.Beep(1500, 180)
 
 
-def record(link, folder, sound=cue, seconds=240, min_progress=.60):
-    route = Route(min_progress)
+def record(link, folder, sound=cue, seconds=240, min_progress=.60, face_legs=False):
+    route = Route(min_progress,face_legs)
     decoder = StreamDecoder(radio=link.radio)
     session = secrets.randbelow(65535)+1
     seq = 0
@@ -173,7 +192,11 @@ def record(link, folder, sound=cue, seconds=240, min_progress=.60):
                     s = decode_sample(frame)
                     last = time.monotonic()
                     writer.writerow(s)
+                    turns = len(route.turns)
                     point = route.push(s)
+                    if len(route.turns)>max(1,turns):
+                        print('已对准，沿下一段移动',flush=True)
+                        sound(-1)
                     if route.samples % 100 == 0:
                         f.flush()
                         print(f'激光 {s.range_mm} mm，水平有效 {s.horizontal}，'
@@ -197,6 +220,7 @@ def record(link, folder, sound=cue, seconds=240, min_progress=.60):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('port',nargs='?',default='COM8')
+    p.add_argument('--face-legs',action='store_true',help='短音后手动右转 90°，长音后继续移动')
     p.add_argument('--min-progress',type=float,default=.60,
                    help='手持报点要求的最小航段进度比例，默认 0.60')
     p.add_argument('--profile',choices=['nrf-v2','uart-raw32'],default='nrf-v2')
@@ -212,7 +236,7 @@ def main():
                 if pending:
                     pending.pop().result()
                 pending.append(audio.submit(cue, index))
-            record(link,folder,signal,min_progress=args.min_progress)
+            record(link,folder,signal,min_progress=args.min_progress,face_legs=args.face_legs)
             if pending:
                 pending.pop().result()
     finally:

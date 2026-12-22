@@ -139,7 +139,7 @@ static float vel_diff_ratio(float hz) {
 static void test_zero_reference(void) {
     ZeroWindow w;
     int16_t raw[6]={-61,-73,1841,0,14,7};
-    uint16_t words[11]={0};
+    uint16_t words[11]={0,46,135,(uint16_t)-186,0,0,0,11,12,13,14};
     memset(&w,0,sizeof(w));
     CHECK(zero_push(&w,raw,2,0)==ZeroMotion && w.reason==3 && w.detail==1841);
     CHECK(zero_push(&w,raw,4,-158)==ZeroMotion);
@@ -154,7 +154,9 @@ static void test_zero_reference(void) {
             CHECK(zero_push(&w,raw,2*i,prior)==(i+1==ZeroCount ? ZeroWrite : ZeroSample));
         CHECK(!w.reason);
         zero_store(&w,words);
-        CHECK((int16_t)words[3]==-207 && (int16_t)words[6]==7);
+        CHECK(words[1]==46 && words[2]==135 && (int16_t)words[3]==-186);
+        CHECK(words[4]==0 && words[5]==14 && words[6]==7);
+        for(unsigned j=7;j<11;++j)CHECK(words[j]==j+4);
     }
     memset(&w,0,sizeof(w));
     raw[0]=161;
@@ -190,6 +192,13 @@ static void test_floor_bias(void) {
     AX=22;AY=88;AZ=2031;GX=-58;GY=-6;GZ=-4;
     AttitudeSeeded=0;
     Sensors.sample_seen|=2U;
+    for(unsigned i=0;i<ZeroCount;++i){
+        now+=2; Sensors.range_ms=now; Sensors.range_m=.016f;
+        v[2]=.94f; v[3]=DEG_TO_RAD;
+        rest_gyro(v,now);AttitudeSeeded=1;
+        CHECK(fabsf(v[3]-DEG_TO_RAD)<1.e-6f);
+    }
+    v[2]=1;
     for(unsigned phase=0;phase<6;++phase) {
         for(unsigned i=0;i<ZeroCount;++i) {
             now+=2;
@@ -615,7 +624,9 @@ int main(int argc,char **argv){
     CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_PcAddress,5));
 
     stop_flight();
-    Sensors.ax=-32; Sensors.ay=43; Sensors.az=2064;
+    /* The board is inclined relative to its existing accelerometer calibration. */
+    Store_Data[1]=(uint16_t)-32;Store_Data[2]=43;Store_Data[3]=16;
+    Sensors.ax=68; Sensors.ay=-27; Sensors.az=2060;
     Store_Data[4]=180;Store_Data[5]=(uint16_t)-16;Store_Data[6]=(uint16_t)-4;
     LoadParam();
     Sensors.gx=166; Sensors.gy=-10; Sensors.gz=-2;
@@ -639,10 +650,14 @@ int main(int argc,char **argv){
     CHECK(txReply[10]==0 && saves==old_saves+1 && ZeroMode==ZeroSaved);
     CHECK(AXOffset==-32 && AYOffset==43 && AZOffset==16);
     CHECK(GXOffset==8 && GYOffset==-10 && GZOffset==-2);
-    CHECK(RollTrim==0 && PitchTrim==0 && ax==0 && ay==0 && az==1);
+    CHECK(RollTrim==1.5f && PitchTrim==-2);
+    CHECK(fabsf(ax-70.f/2048)<1.e-5f && fabsf(ay+100.f/2048)<1.e-5f);
+    CHECK(AZOffset==16 && (int16_t)Store_Data[1]==-32);
     CHECK(gx==0 && gy==0 && gz==0);
-    CHECK(fabsf(Roll)<.01f && fabsf(Yaw)<.01f);
+    CHECK(fabsf(Roll+2.8f)<.1f && fabsf(Pitch+1.96f)<.1f && fabsf(Yaw)<.01f);
     expect_stopped();
+    RollTrim=PitchTrim=0;
+    Sensors.ax=-32; Sensors.ay=43; Sensors.az=2064;
 
     CHECK(zero_begin(4,0)==9);
     advance(50,0);
@@ -662,6 +677,7 @@ int main(int argc,char **argv){
     CHECK(ZeroWin.reason==ZeroMatrix);
     CHECK(FC_SetParameter(19,0) && FC_ApplyParameters());
     flash_fail=1;
+    Sensors.gx=22; /* failed save must restore the previous gyro words */
     memset(NRF24L01_RxPacket,0,32);
     NRF24L01_RxPipe=0;NRF24L01_RxPacket[0]=0x11;
     NRF24L01_RxPacket[5]=G9_RC_ZERO;NRF24L01_RxPacket[6]=9;
@@ -670,6 +686,8 @@ int main(int argc,char **argv){
     advance(2200,1);
     CHECK(ZeroMode==ZeroIO && ZeroToken==9 && saves==old_saves+2);
     CHECK(AXOffset==-32 && (int16_t)Store_Data[1]==-32);
+    CHECK(GXOffset==8 && Store_Data[4]==8);
+    Sensors.gx=8;
     expect_stopped();
 
     for(unsigned lag=0;lag<=1;++lag){

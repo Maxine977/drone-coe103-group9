@@ -11,7 +11,7 @@ enum { ZeroCount = 1024 };
 enum { ZeroRange = 1, ZeroSpread = 7, ZeroGap = 13, ZeroMissing, ZeroRunning,
        ZeroStick, ZeroNotReady, ZeroBattery, ZeroMatrix };
 typedef struct {
-    int32_t sum[6];
+    int32_t sum[3];
     int16_t lo[6], hi[6];
     uint16_t count;
     uint32_t last;
@@ -25,7 +25,7 @@ static uint8_t zero_reject (ZeroWindow *w, uint8_t reason, int16_t detail) {
     return ZeroMotion;
 }
 
-/* Chip axes before any stored correction. Check the entire window, not
+/* Acceleration checks stationarity only. Check the entire window, not
  * just the mean, so opposite movements cannot cancel one another. */
 static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int16_t prior_z) {
     if (w->count && now - w->last != 2) return zero_reject(w, ZeroGap, 0);
@@ -35,7 +35,7 @@ static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int
         int v = raw[i] - (i == 2 ? 2048 : 0);
         /* Some boards already have a factory Z offset near -190. Only extend
          * the Z check when the stored correction independently agrees.
-         * Keep sums in raw coordinates so a second calibration is idempotent. */
+         * A single pose cannot identify accelerometer offsets. */
         if (abs(v) > (i < 3 ? 160 : 80) &&
             !(i == 2 && abs(v) <= 256 && abs((int)prior_z) <= 256 && abs(v - prior_z) <= 48))
             return zero_reject(w, (uint8_t)(ZeroRange + i), raw[i]);
@@ -44,16 +44,16 @@ static uint8_t zero_push (ZeroWindow *w, const int16_t raw[6], uint32_t now, int
         int span = w->hi[i] - w->lo[i];
         if (span > (i < 3 ? 96 : 32))
             return zero_reject(w, (uint8_t)(ZeroSpread + i), (int16_t)span);
-        w->sum[i] += v;
+        if (i >= 3) w->sum[i - 3] += v;
     }
     return ++w->count == ZeroCount ? ZeroWrite : ZeroSample;
 }
 
+/* Only angular rates have a known zero on a stationary slope. */
 static void zero_store (const ZeroWindow *w, uint16_t *words) {
-    for (unsigned i = 0; i < 6; ++i) {
+    for (unsigned i = 0; i < 3; ++i) {
         int32_t s = w->sum[i];
-        words[i + 1] = (uint16_t)((s + (s < 0 ? -512 : 512)) / ZeroCount);
+        words[i + 4] = (uint16_t)((s + (s < 0 ? -512 : 512)) / ZeroCount);
     }
-    memset(words + 7, 0, 8); /* roll and pitch trim */
 }
 #endif

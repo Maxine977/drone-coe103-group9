@@ -134,15 +134,19 @@ volatile uint8_t DebugFlag; //调试标志位，进入调试模式时置1
 uint16_t TimerCount;        //定时中断执行时间
 uint16_t TimerCountMax;     //定时中断执行时间的最大值
 
+static void load_gyro_offsets (void) {
+    GXOffset = Store_Data[4];
+    GYOffset = Store_Data[5];
+    GZOffset = Store_Data[6];
+}
+
 /*加载掉电不丢失的参数*/
 void LoadParam (void) {
     /*以下参数修改后，会存入FLASH，掉电不丢失，在上电时会回读这些参数*/
     AXOffset = Store_Data[1]; //加速度计零偏
     AYOffset = Store_Data[2];
     AZOffset = Store_Data[3];
-    GXOffset = Store_Data[4]; //陀螺仪零偏
-    GYOffset = Store_Data[5];
-    GZOffset = Store_Data[6];
+    load_gyro_offsets ();
     memcpy (&RollTrim, &Store_Data[7], sizeof (RollTrim));   //横滚微调
     memcpy (&PitchTrim, &Store_Data[9], sizeof (PitchTrim)); //俯仰微调
 }
@@ -406,7 +410,7 @@ static void mode_key (uint32_t now, uint8_t key) {
     flight.cause = CauseNone;
 }
 
-static void consume_remote (uint32_t now) {
+static __attribute__ ((noinline)) void consume_remote (uint32_t now) {
 #if G9_BENCH_CAPTURE
     (void)now;
     RcPending = 0;
@@ -787,11 +791,16 @@ static IRQ_STAGE void rest_gyro (float v[6], uint32_t now) {
 
         /* Slow tilting also passes the rate check. Limit the change in
          * horizontal gravity to 32/2048 g (about 0.9 degrees near level). */
+        /* A stable but implausible gravity norm must not reseed tilt or
+         * teach a rate residual. Keep the actual slope in the gravity vector. */
         if (step == ZeroWrite && win.hi[0] - win.lo[0] <= 32 && win.hi[1] - win.lo[1] <= 32) {
-            bias[0] = sum[3] / ZeroCount;
-            bias[1] = sum[4] / ZeroCount;
-            /* Quaternion::seed uses only the direction of gravity. */
-            FC_RestoreTilt (sum[0], sum[1], sum[2]);
+            float norm2 = sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2];
+            if (norm2 >= .95f * .95f * ZeroCount * ZeroCount &&
+                norm2 <= 1.05f * 1.05f * ZeroCount * ZeroCount) {
+                bias[0] = sum[3] / ZeroCount;
+                bias[1] = sum[4] / ZeroCount;
+                FC_RestoreTilt (sum[0], sum[1], sum[2]);
+            }
         }
         if (step != ZeroSample) win.count = 0;
     } else
@@ -1114,7 +1123,7 @@ static void link_foreground (uint32_t now) {
         if (FL_ReceiveByte (byte, packet)) receive_link (packet, 1);
 }
 
-static void link_tick (uint32_t now) {
+static IRQ_STAGE void link_tick (uint32_t now) {
     if (SaveResultPending) {
         FL_Complete (SaveSequence, SaveResultCode, now);
         SaveResultPending = 0;
@@ -1285,7 +1294,7 @@ static IRQ_STAGE void baro_tick (uint32_t now) {
     FC_Barometer (BaroRelM, now);
 }
 
-static void range_tick (uint32_t now) {
+static IRQ_STAGE void range_tick (uint32_t now) {
     static uint16_t prev_mm;
     if (range_result == RangeFault || range_result == RangeInvalid) prev_mm = 0;
     if (range_result == RangeFault)
@@ -1326,6 +1335,76 @@ static void range_tick (uint32_t now) {
     range_due = 1;
 }
 
+static __attribute__ ((noinline)) void radio_receive (void) {
+    /* Service at most one FIFO before granting PC TX. Stop at the
+     * first valid command to preserve one-shot keys in this pass. */
+    for (unsigned i = 0; i < 3 && NRF24L01_Receive () == 1; ++i) {
+        ++RadioReceived;
+        uint8_t id = NRF24L01_RxPacket[0];
+        int8_t lh = (int8_t)NRF24L01_RxPacket[1], lv = (int8_t)NRF24L01_RxPacket[2];
+        int8_t rh = (int8_t)NRF24L01_RxPacket[3], rv = (int8_t)NRF24L01_RxPacket[4];
+        uint8_t key = NRF24L01_RxPacket[5];
+        if (NRF24L01_RxPipe == 1 && bridge_unpack (NRF24L01_RxPacket)) {
+            receive_link (NRF24L01_RxPacket, 3);
+        }
+        if (NRF24L01_RxPipe == 0 && (id == 0x10 || id == 0x11) && abs (lh) <= 100 &&
+            abs (lv) <= 100 && abs (rh) <= 100 && abs (rv) <= 100 &&
+            (key <= 8 || key == G9_RC_LASER || key == G9_RC_BARO ||
+             (key == G9_RC_ZERO && NRF24L01_RxPacket[6]))) {
+            uint32_t mask = lock_irq ();
+            uint32_t received = FlightMillis;
+            if (RcRxSeen && (uint32_t)(received - LastRcReceivedMs) > RcRxGapMax)
+                RcRxGapMax = (uint32_t)(received - LastRcReceivedMs);
+            ++RcReceived;
+            LastRcReceivedMs = received;
+            RcRxSeen = 1;
+            RcLH = lh;
+            RcLV = lv;
+            RcRH = rh;
+            RcRV = rv;
+            RcKey = key;
+            RcToken = NRF24L01_RxPacket[6];
+            RcPending = 1;
+            if (key == 2) EmergencyPending = 1;
+            unlock_irq (mask);
+            if (id == 0x11) {
+                float r, p, y, h, b;
+                int16_t t;
+                FlightSupervisor snapshot;
+                mask = lock_irq ();
+                r = Roll;
+                p = Pitch;
+                y = Yaw;
+                h = Height;
+                b = BatteryVoltage;
+                t = Throttle;
+                snapshot = flight;
+                unlock_irq (mask);
+                memcpy (NRF24L01_TxAddress, NRF24L01_RxAddress, 5);
+                memset (NRF24L01_TxPacket, 0, 32);
+                NRF24L01_TxPacket[0] = 0x12;
+                NRF24L01_TxPacket[1] = snapshot.mode;
+                memcpy (&NRF24L01_TxPacket[2], &t, 2);
+                memcpy (&NRF24L01_TxPacket[4], &b, 4);
+                memcpy (&NRF24L01_TxPacket[8], &r, 4);
+                memcpy (&NRF24L01_TxPacket[12], &p, 4);
+                memcpy (&NRF24L01_TxPacket[16], &y, 4);
+                memcpy (&NRF24L01_TxPacket[20], &h, 4);
+                NRF24L01_TxPacket[24] = ZeroMode;
+                NRF24L01_TxPacket[25] = ZeroToken;
+                NRF24L01_TxPacket[26] = flight_run (&snapshot);
+                NRF24L01_TxPacket[27] = 1 + AutoBaro;
+                NRF24L01_TxPacket[28] = G9_RC_PHASE_TAG;
+                NRF24L01_TxPacket[29] = snapshot.phase;
+                NRF24L01_TxPacket[30] = snapshot.cause;
+                NRF24L01_TxPacket[31] = (snapshot.stop << 4) | snapshot.selected;
+                NRF24L01_SendStart (FlightMillis);
+            }
+            break;
+        }
+    }
+}
+
 static void flight_foreground (void) {
     Perf_StackPoll ();
 #if G9_BENCH_CAPTURE
@@ -1338,73 +1417,7 @@ static void flight_foreground (void) {
     {
         uint32_t now = FlightMillis;
         radio_poll (now);
-        /* Service at most one FIFO before granting PC TX. Stop at the
-         * first valid command to preserve one-shot keys in this pass. */
-        for (unsigned i = 0; i < 3 && NRF24L01_Receive () == 1; ++i) {
-            ++RadioReceived;
-            uint8_t id = NRF24L01_RxPacket[0];
-            int8_t lh = (int8_t)NRF24L01_RxPacket[1], lv = (int8_t)NRF24L01_RxPacket[2];
-            int8_t rh = (int8_t)NRF24L01_RxPacket[3], rv = (int8_t)NRF24L01_RxPacket[4];
-            uint8_t key = NRF24L01_RxPacket[5];
-            if (NRF24L01_RxPipe == 1 && bridge_unpack (NRF24L01_RxPacket)) {
-                receive_link (NRF24L01_RxPacket, 3);
-            }
-            if (NRF24L01_RxPipe == 0 && (id == 0x10 || id == 0x11) && abs (lh) <= 100 &&
-                abs (lv) <= 100 && abs (rh) <= 100 && abs (rv) <= 100 &&
-                (key <= 8 || key == G9_RC_LASER || key == G9_RC_BARO ||
-                 (key == G9_RC_ZERO && NRF24L01_RxPacket[6]))) {
-                uint32_t mask = lock_irq ();
-                uint32_t received = FlightMillis;
-                if (RcRxSeen && (uint32_t)(received - LastRcReceivedMs) > RcRxGapMax)
-                    RcRxGapMax = (uint32_t)(received - LastRcReceivedMs);
-                ++RcReceived;
-                LastRcReceivedMs = received;
-                RcRxSeen = 1;
-                RcLH = lh;
-                RcLV = lv;
-                RcRH = rh;
-                RcRV = rv;
-                RcKey = key;
-                RcToken = NRF24L01_RxPacket[6];
-                RcPending = 1;
-                if (key == 2) EmergencyPending = 1;
-                unlock_irq (mask);
-                if (id == 0x11) {
-                    float r, p, y, h, b;
-                    int16_t t;
-                    FlightSupervisor snapshot;
-                    mask = lock_irq ();
-                    r = Roll;
-                    p = Pitch;
-                    y = Yaw;
-                    h = Height;
-                    b = BatteryVoltage;
-                    t = Throttle;
-                    snapshot = flight;
-                    unlock_irq (mask);
-                    memcpy (NRF24L01_TxAddress, NRF24L01_RxAddress, 5);
-                    memset (NRF24L01_TxPacket, 0, 32);
-                    NRF24L01_TxPacket[0] = 0x12;
-                    NRF24L01_TxPacket[1] = snapshot.mode;
-                    memcpy (&NRF24L01_TxPacket[2], &t, 2);
-                    memcpy (&NRF24L01_TxPacket[4], &b, 4);
-                    memcpy (&NRF24L01_TxPacket[8], &r, 4);
-                    memcpy (&NRF24L01_TxPacket[12], &p, 4);
-                    memcpy (&NRF24L01_TxPacket[16], &y, 4);
-                    memcpy (&NRF24L01_TxPacket[20], &h, 4);
-                    NRF24L01_TxPacket[24] = ZeroMode;
-                    NRF24L01_TxPacket[25] = ZeroToken;
-                    NRF24L01_TxPacket[26] = flight_run (&snapshot);
-                    NRF24L01_TxPacket[27] = 1 + AutoBaro;
-                    NRF24L01_TxPacket[28] = G9_RC_PHASE_TAG;
-                    NRF24L01_TxPacket[29] = snapshot.phase;
-                    NRF24L01_TxPacket[30] = snapshot.cause;
-                    NRF24L01_TxPacket[31] = (snapshot.stop << 4) | snapshot.selected;
-                    NRF24L01_SendStart (FlightMillis);
-                }
-                break;
-            }
-        }
+        radio_receive ();
         link_foreground (FlightMillis);
         if ((uint32_t)(now - battery_ms) >= 50U) {
             battery_ms = now;
@@ -1418,10 +1431,10 @@ static void flight_foreground (void) {
             if (flight.phase == PhaseStopped && SavePending) MaintenanceBusy = 1;
             unlock_irq (mask);
             if (MaintenanceBusy) {
-                uint16_t prior[10];
+                uint16_t prior[3];
                 uint8_t zero = ZeroMode == ZeroWrite;
                 if (zero) {
-                    memcpy (prior, Store_Data + 1, sizeof (prior));
+                    memcpy (prior, Store_Data + 4, sizeof (prior));
                     zero_store (&ZeroWin, Store_Data);
                 } else {
                     memcpy (&Store_Data[7], &RollTrim, 4);
@@ -1433,9 +1446,9 @@ static void flight_foreground (void) {
                 SavePending = RcPending = 0;
                 if (zero) {
                     if (saved)
-                        LoadParam ();
+                        load_gyro_offsets ();
                     else
-                        memcpy (Store_Data + 1, prior, sizeof (prior));
+                        memcpy (Store_Data + 4, prior, sizeof (prior));
                     zero_end (saved ? ZeroSaved : ZeroIO);
                     reset_controllers ();
                 } else if (SaveNeedsResult) {
@@ -1491,15 +1504,9 @@ static void flight_foreground (void) {
             display.mission = FC_MissionStateText ();
             unlock_irq (mask);
             display_ms = now;
-            LED_SetMode (1, flight.mode == MODE_STAB
-                                ? LED_FLASH
-                                : (flight.phase == PhaseStopped ? LED_OFF : LED_ON));
-            LED_SetMode (2, flight.mode == MODE_ALT
-                                ? LED_FLASH
-                                : (flight.phase == PhaseStopped ? LED_OFF : LED_ON));
-            LED_SetMode (3, flight.mode == MODE_POS
-                                ? LED_FLASH
-                                : (flight.phase == PhaseStopped ? LED_OFF : LED_ON));
+            for (uint8_t mode = MODE_STAB; mode <= MODE_POS; ++mode)
+                LED_SetMode (mode + 1, flight.mode == mode ? LED_FLASH :
+                                        (flight.phase == PhaseStopped ? LED_OFF : LED_ON));
             LED_SetMode (4, UnderVoltageFlag ? LED_FLASH : LED_OFF);
             StatusDisplay_Format (lines, &display);
             OLED_Clear ();

@@ -80,7 +80,7 @@ static void show_zero (void) {
     static const char *const msg[] = {"NO RESULT",       "SAMPLING", "WRITING",     "SAVED",
                                       "CHECK LEVEL/IMU", "DENIED",   "FLASH ERROR", "CANCELLED"};
     OLED_Clear ();
-    OLED_Printf (0, 0, OLED_8X16, "IMU ZERO + TRIM");
+    OLED_Printf (0, 0, OLED_8X16, "IMU STATIC ZERO");
     if (page == Confirm) {
         OLED_Printf (0, 16, OLED_8X16, "LEVEL / NO PROPS");
         const char *status = !linked ()           ? "NO LINK"

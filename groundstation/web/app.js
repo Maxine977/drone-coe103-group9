@@ -527,7 +527,7 @@ async function loadLogs(){
 }
 on('connect',async()=>{await action('connect',{profile:$('profile').value,port:$('port').value,baud:Number($('baud').value)});$('connection-dialog').close();catalog=(await api('/api/catalog')).parameters;parameterValues={};parameterEdits={};renderParameters();await refresh();});
 on('imu-zero',async()=>{
-  const prompt=state.mode==='simulation'?'离线模拟静置校准，继续吗？':'已拆桨并水平放稳？将覆盖六轴旧零偏，清除横滚和俯仰微调，并将当前有效配置写入 Flash。';
+  const prompt=state.mode==='simulation'?'离线模拟静置校准，继续吗？':'已拆桨并放稳？飞控 1.0.29 仅更新三轴陀螺零偏。旧版可能覆盖六轴零偏并清除姿态微调，须先确认水平。将同时保存当前有效配置。';
   if(!window.confirm(prompt))return;
   await action('command',{command:8},{quiet:true});
 });

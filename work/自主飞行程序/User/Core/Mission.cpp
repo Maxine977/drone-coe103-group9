@@ -51,7 +51,7 @@ void Mission::reset () {
     stop_mot = false;
     hold_touchdown = true;
     acquired = false;
-    turning = false;
+    turn_phase = TurnDone;
 }
 
 bool Mission::configure (const MissionPlan& p) {
@@ -163,8 +163,10 @@ void Mission::next_leg () {
     const Vec3& from = index ? leg_src : origin;
     if (planar_distance (target, from) < .001f) return;
     leg_yaw = atan2f (target.y - from.y, target.x - from.x);
-    turning = fabsf (wrap (leg_yaw - yaw_ref)) > 4 * pi / 180;
-    if (!turning) yaw_ref = leg_yaw;
+    if (fabsf (wrap (leg_yaw - yaw_ref)) > 4 * pi / 180)
+        turn_phase = TurnHolding;
+    else
+        yaw_ref = leg_yaw;
 }
 
 void Mission::lose_horizontal (bool ground_start) {
@@ -265,7 +267,7 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     // Tightening arrival confirmation must not cut a hole at a corner.
     const float recovery = fmaxf (.5f, plan.arrival_radius);
     const float offset = planar_distance (in.position, leg_src);
-    if (turning ? offset > recovery :
+    if (turn_phase ? offset > recovery :
         state != Takeoff && planar_distance (in.position, target) > recovery &&
         (state == Dwell || (offset > recovery && !in_path (in.position))))
         return fault (Envelope);
@@ -274,12 +276,13 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     PositionResponse response = completed ? FastRecovery : StandardResponse;
     // Keep the field frame fixed. Steer about the departure point before
     // allowing progress, with the angle loop at most 7 degrees ahead.
-    if (turning) {
+    if (turn_phase) {
         if (state_sec > 12) return fault (Timeout);
         float vx = in.velocity.x, vy = in.velocity.y;
         bool settled = offset <= .12f && vx * vx + vy * vy < .08f * .08f;
         bool aligned = false;
         if (settled) {
+            turn_phase = TurnSlewing;
             // Leave margin below the 30 deg/s velocity integrator gate.
             float step = dt * (pi / 7.5f);
             float remaining = wrap (leg_yaw - yaw_ref);
@@ -288,9 +291,11 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
             float ahead = wrap (next - in.yaw);
             yaw_ref = wrap (in.yaw + clamp (ahead, -lead, lead));
             aligned = fabsf (remaining) <= step && fabsf (ahead) <= 4 * pi / 180;
-        } else {
-            // Stop asking for rotation while the position loop re-centres.
+        } else if (turn_phase == TurnSlewing) {
+            // Capture the hold heading only on entry. Following the
+            // measured yaw every tick would remove restoring torque.
             yaw_ref = in.yaw;
+            turn_phase = TurnHolding;
         }
         stable_sec = aligned ? stable_sec + dt : 0;
         if (stable_sec < .2f) {
@@ -300,7 +305,7 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
                 fault (BadInput);
             return;
         }
-        turning = false;
+        turn_phase = TurnDone;
         yaw_ref = leg_yaw;
         stable_sec = state_sec = 0;
     }

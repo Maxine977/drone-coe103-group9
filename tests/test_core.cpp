@@ -222,7 +222,12 @@ static void legHeadings() {
     in.position=Vec3(5.22f,0,1);
     for(int i=0;i<500&&m.completed==0;++i)m.update(in,.008f);
     CHECK(m.completed==1);
-    for(int i=0;i<40;++i)m.update(in,.008f);
+    // Replay the observed negative heading drift while XY is outside the
+    // turn window. The held command remains at the arrival heading.
+    for(int i=0;i<40;++i){
+        in.yaw=-.002f*(i+1);
+        m.update(in,.008f);
+    }
     CHECK(near(m.yaw_ref,0)&&m.control.world_cmd.x<0&&near(m.control.world_cmd.y,0));
     in.position=Vec3(5,0,1);in.velocity.y=.13f;
     m.update(in,.008f);
@@ -233,6 +238,19 @@ static void legHeadings() {
     in.yaw=m.yaw_ref;in.position.y=.20f;
     m.update(in,.008f);
     CHECK(near(m.yaw_ref,in.yaw)&&m.control.world_cmd.y<0);
+    float hold=m.yaw_ref;
+    in.yaw-=.25f;
+    for(int i=0;i<30;++i)m.update(in,.008f);
+    CHECK(near(m.yaw_ref,hold));
+    in.yaw=hold;in.position=Vec3(5,0,1);
+    m.update(in,.008f);
+    CHECK(m.yaw_ref>hold);
+    // Reach the end of the turn through the normal yaw ramp.
+    for(int i=0;i<640&&fabsf(wrap(m.yaw_ref-pi/2))>.0001f;++i) {
+        in.yaw=m.yaw_ref;
+        m.update(in,.008f);
+    }
+    CHECK(near(m.yaw_ref,pi/2,.0001f));
     in.yaw=pi/2; in.position=Vec3(5,0,1);in.velocity.x=.10f;
     for(int i=0;i<30;++i)m.update(in,.008f);
     CHECK(m.stable_sec==0&&m.control.world_cmd.y<=0);

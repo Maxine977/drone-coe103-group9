@@ -28,7 +28,7 @@
 <div id="monitor-tools">
   <div class="subscription">
 <label for="schedule">采样内容</label>
-<div class="joined"><select id="schedule"><option value="overview">飞行概览</option><option value="control">控制环</option><option value="sensors">传感器</option><option value="position">位置环</option><option value="imu">六轴原始值</option><option value="rate">角速度环</option><option value="velocity">速度环</option><option value="angle">姿态环</option><optgroup label="500 Hz 示波"><option value="roll">横滚角速度</option><option value="pitch">俯仰角速度</option><option value="yaw">偏航角速度</option><option value="accel">三轴加速度</option><option value="gyro">三轴陀螺仪</option></optgroup></select><select id="poll-rate" aria-label="遥测总帧率"><option value="125">125 帧/秒</option><option value="250">250 帧/秒</option><option value="200">200 帧/秒</option><option value="100">100 帧/秒</option><option value="50">50 帧/秒</option><option value="25">轮询 25 次/秒</option><option value="10">轮询 10 次/秒</option></select>
+<div class="joined"><select id="schedule"><option value="overview">飞行概览</option><option value="control">控制环</option><option value="sensors">传感器</option><option value="position">位置环</option><option value="imu">六轴原始值</option><option value="rate">角速度环</option><option value="velocity">速度环</option><option value="angle">姿态环</option><optgroup label="500 Hz 示波"><option value="roll">横滚角速度</option><option value="pitch">俯仰角速度</option><option value="yaw">偏航角速度</option><option value="accel">三轴加速度</option><option value="gyro">三轴陀螺仪</option></optgroup></select><select id="poll-rate" aria-label="遥测总帧率"><option value="50" selected>50 帧/秒</option><option value="100">100 帧/秒</option><option value="125">125 帧/秒</option><option value="200">200 帧/秒</option><option value="250">250 帧/秒</option><option value="25">轮询 25 次/秒</option><option value="10">轮询 10 次/秒</option></select>
 <button id="set-schedule">应用采样</button></div><p id="stream-status"></p></div>
   <div class="window">
 <label for="span">时间窗</label>
@@ -85,7 +85,7 @@
 <button id="mission-read">从飞控读取</button>
 <button id="mission-upload" class="primary">上传并校验</button>
 <button id="mission-export">导出 JSON</button>
-<label class="file-button">导入 JSON<input type="file" id="mission-import" accept=".json"></label></div><p id="mission-result">默认 X 5 m × Y 4 m 矩形，0.477 m 高度，0.2 m/s。</p></article>
+<label class="file-button">导入 JSON<input type="file" id="mission-import" accept=".json"></label></div><p id="mission-result">默认 X 5 m × Y 3.5 m 矩形，0.477 m 高度，0.2 m/s。</p></article>
 <article class="panel">
 <div class="panel-head"><h2>航点</h2>
 <button id="waypoint-add">添加航点</button></div>

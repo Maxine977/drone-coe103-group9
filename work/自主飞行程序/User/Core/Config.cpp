@@ -54,10 +54,14 @@ bool Configuration::describe (uint16_t p, ParameterInfo& d) {
     } else {
         static const float initial[27] = {.15f, .1f,  0, .15f, .1f,  0, .3f,  0, 0,
                                           3,    0,    0, 3,    0,    0, 6,    0, 0,
-                                          .2f,  .05f, 0, .2f,  .05f, 0, 1.5f, 2, .1f};
+                                          .04f, .005f, 0, .04f, .005f, 0, 1.5f, 2, .1f};
         d.min_val = 0;
         d.max_val = ((p - 96U) % 3U == 2U) ? 5.0f : 20.0f;
         d.initial = initial[p - 96U];
+        if (p >= 114 && p <= 119) {
+            static const float horizontal_max[6] = {.04f, .01f, .001f, .04f, .01f, .001f};
+            d.max_val = horizontal_max[p - 114U];
+        }
     }
     return true;
 }
@@ -157,6 +161,14 @@ bool Configuration::read_ver (const uint8_t *b, uint16_t schema) {
     for (unsigned i = 0; i < count; ++i) {
         uint32_t bits = wire::get32 (b + i * 4);
         memcpy (cand.value + i, &bits, 4);
+    }
+    // Earlier firmware allowed substantially larger horizontal gains. Cap
+    // only those six values during load so stored calibration stays intact.
+    for (uint16_t p = 114; p <= 119; ++p) {
+        ParameterInfo d;
+        describe (p, d);
+        float& v = cand.value[index (p)];
+        if (v > d.max_val) v = d.max_val;
     }
     if (!cand.valid ()) return false;
     *this = cand;

@@ -1,3 +1,4 @@
+import json
 import math
 from pathlib import Path
 import struct
@@ -27,6 +28,12 @@ class ClientIntegration(unittest.TestCase):
         self.assertTrue(self.client.hello()['owner']); self.client.synchronize()
     def tearDown(self): self.client.close()
 
+    def test_default_course_short_side_is_three_point_five_metres(self):
+        expected=((5,0,.477),(5,3.5,.477),(0,3.5,.477),(0,0,.477))
+        self.assertEqual(Mission().waypoints,expected)
+        example=Path(__file__).resolve().parents[1]/'examples/indoor-5x3.5.json'
+        self.assertEqual(Mission.from_dict(json.loads(example.read_text(encoding='utf8'))).waypoints,expected)
+
     def test_push_is_separate_from_reply_and_does_not_claim_control(self):
         from groundstation.protocol import STREAM, Frame
         seen=[]
@@ -49,6 +56,10 @@ class ClientIntegration(unittest.TestCase):
         for seq in (65535,0,0,2):
             list(self.client._frames(Frame(STREAM,35,seq,2000,42,bytes(18)).encode()))
         self.assertEqual((self.client.stream_duplicates,self.client.stream_lost),(1,1))
+
+    def test_default_subscription_rate_is_50_hz(self):
+        self.client.subscribe()
+        self.assertEqual(self.client.stream_config,bytes([0,20]))
 
     def test_all_telemetry_groups_and_missing(self):
         for group in GROUPS:

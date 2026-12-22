@@ -52,7 +52,7 @@ void G9_PID_Track (PID_t *s, float applied, float dt) {
 
 // Parameter IDs 96..122, telemetry and the scope all follow LoopId order.
 void PID_Configure (ControlBank *bank, const float gains[27]) {
-    static const int16_t limits[LoopCount] = {100, 100, 100, 1000, 1000, 1000, 10, 10, 100};
+    static const int16_t limits[LoopCount] = {100, 100, 100, 1000, 1000, 1000, 5, 5, 100};
     for (unsigned i = 0; i < LoopCount; ++i) {
         PID_t& p = bank->axis[i];
         p.Kp = gains[i * 3];

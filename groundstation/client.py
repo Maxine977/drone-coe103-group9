@@ -98,7 +98,7 @@ class Client:
             if raw:
                 for _ in self._frames(raw): self.unmatched+=1
 
-    def subscribe(self,mode='overview',rate=125):
+    def subscribe(self,mode='overview',rate=50):
         if mode not in MODES or (rate!=0 and rate not in RATES) or (MODES.index(mode)>=8 and rate!=250):
             raise ValueError('Invalid stream mode or rate')
         payload=bytes([MODES.index(mode),1000//rate if rate else 0])

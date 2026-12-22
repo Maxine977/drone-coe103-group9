@@ -18,7 +18,7 @@ function zeroDetail(v){
     v.zero_mode===1?v.zero_count+' / 1024':reason].filter(Boolean).join(' · ');
 }
 let state={},token='',catalog=[],catalogCount=undefined,parameterValues={},parameterEdits={},calibrationReport=null,activeView='overview',renderBusy=false;
-let mission={waypoints:[[5,0,.477],[5,4,.477],[0,4,.477],[0,0,.477]],cruise_height:.477,speed:.2,acceleration:.3,dwell:2,fence:6,timeout:240};
+let mission={waypoints:[[5,0,.477],[5,3.5,.477],[0,3.5,.477],[0,0,.477]],cruise_height:.477,speed:.2,acceleration:.3,dwell:2,fence:6,timeout:240};
 const format=(v,n=2)=>v==null||!Number.isFinite(v)?'—':v.toFixed(n);
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const delta=(a,b)=>((a-b+2147483648)>>>0)-2147483648;

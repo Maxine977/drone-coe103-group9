@@ -163,6 +163,9 @@ class StationTests(unittest.TestCase):
         self.fail('Station job did not complete')
     def connect(self):self.assertEqual(self.job('connect',{'profile':'simulation'})['state'],'done')
 
+    def test_default_observation_rate_is_50_hz(self):
+        self.assertEqual(self.station.poll_rate,50)
+
     def test_negotiated_catalogue_and_navigation_polling(self):
         self.connect()
         self.assertEqual(len(self.station.parameter_catalog()),87)

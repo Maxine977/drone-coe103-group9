@@ -235,8 +235,29 @@ static void test_control_bank() {
     CHECK(axis.x==3 && axis.y==-4 && axis.z==2);
     PID_Rates(&bank,0,0,0,50,motor);
     CHECK(climb.Integral==0 && !climb.Primed);
+
+    float conservative[3*LoopCount]={0};
+    conservative[3*SpeedForward]=conservative[3*SpeedRight]=.04f;
+    conservative[3*SpeedForward+1]=conservative[3*SpeedRight+1]=.01f;
+    PID_Configure(&bank,conservative);
+    PID_Horizontal(&bank,96,-96); // about 0.256 m/s in the board's flow units
+    CHECK(fabsf(bank.axis[SpeedForward].Out)>3.8f&&fabsf(bank.axis[SpeedForward].Out)<3.9f);
+    CHECK(fabsf(bank.axis[SpeedRight].Out)>3.8f&&fabsf(bank.axis[SpeedRight].Out)<3.9f);
+    PID_Horizontal(&bank,1000,-1000);
+    CHECK(bank.axis[SpeedForward].Out==-5&&bank.axis[SpeedRight].Out==5);
+}
+static void default_course() {
+    FC_Init();
+    FC_Plan_t plan;
+    FC_GetPlan(&plan);
+    CHECK(plan.count==4);
+    CHECK(plan.waypoint[0][0]==5 && plan.waypoint[0][1]==0);
+    CHECK(plan.waypoint[1][0]==5 && plan.waypoint[1][1]==3.5f);
+    CHECK(plan.waypoint[2][0]==0 && plan.waypoint[2][1]==3.5f);
+    CHECK(plan.waypoint[3][0]==0 && plan.waypoint[3][1]==0);
 }
 int main() {
+    default_course();
     test_control_bank();
     mounted_optics();
     flow_model();gyro_pipeline();

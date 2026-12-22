@@ -19,11 +19,13 @@ def catalog():
             bound=32768 if base==64 else .5
             result.append(dict(id=base+offset,name=name,unit=unit if bias else '比例',minimum=-bound if bias else -100,
                 maximum=bound if bias else 100,default=1 if offset in (3,7,11) else 0,step='any',category='标定'))
-    gains=[.15,.1,0,.15,.1,0,.3,0,0,3,0,0,3,0,0,6,0,0,.2,.05,0,.2,.05,0,1.5,2,.1]
+    gains=[.15,.1,0,.15,.1,0,.3,0,0,3,0,0,3,0,0,6,0,0,.04,.005,0,.04,.005,0,1.5,2,.1]
     for index,label in enumerate(('横滚角速度','俯仰角速度','偏航角速度','横滚角度','俯仰角度','偏航角度','前向速度','右向速度','垂直速度')):
         for k in range(3):
+            id_=96+index*3+k
+            maximum=(.04,.01,.001)[k] if 114<=id_<=119 else 5 if k==2 else 20
             result.append(dict(id=96+index*3+k,name=f'{label} K{"pid"[k]}',unit='原控制器单位',minimum=0,
-                maximum=5 if k==2 else 20,default=gains[index*3+k],step='any',category='PID'))
+                maximum=maximum,default=gains[index*3+k],step='any',category='PID'))
     for id_,name,unit,maximum,default in ((21,'启用延迟导航（实验）','0/1',1,0),(22,'光流图像延迟','ms',200,0),
         (23,'外部位置保留时间','ms',100,100),(24,'几何误差加速度界','m/s²',100,40)):
         result.append(dict(id=id_,name=name,unit=unit,minimum=0,maximum=maximum,default=default,

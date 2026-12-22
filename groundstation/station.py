@@ -32,7 +32,7 @@ class Station:
         self.replay=None; self.replay_next=None; self.replay_started=0; self.replay_origin=0; self.replay_speed=1
         self.history=deque(maxlen=40000); self.epoch=secrets.token_hex(8)
         self.events=deque(maxlen=60); self.latest={}
-        self.mode='disconnected'; self.error=''; self.poll_schedule='overview'; self.poll_index=0; self.poll_rate=125
+        self.mode='disconnected'; self.error=''; self.poll_schedule='overview'; self.poll_index=0; self.poll_rate=50
         self.streaming=False; self.next_renew=0; self.stream_warning=''
         self.sample_times=deque(maxlen=1500); self.frame_times=deque(maxlen=800)
         self.last_frame=None

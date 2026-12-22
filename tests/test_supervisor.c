@@ -27,7 +27,17 @@ static void exercise(uint32_t start, uint8_t mode) {
     CHECK(flight_step(&f,&in)==StopNone && f.phase==PhaseFlight);
     in.horizontal=0;
     CHECK(flight_step(&f,&in)==StopNone && f.selected==mode);
-    if(mode==MODE_POS)CHECK(f.mode==MODE_ALT && f.cause==CauseHorizontal);
+    if(mode==MODE_POS) {
+        CHECK(f.mode==MODE_POS && f.horizontal_lost);
+        in.now+=HorizontalGraceMs-1;
+        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS);
+        in.horizontal=1;++in.now;
+        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS && !f.horizontal_lost);
+        in.horizontal=0;++in.now;
+        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_POS && f.horizontal_lost);
+        in.now+=HorizontalGraceMs;
+        CHECK(flight_step(&f,&in)==StopNone && f.mode==MODE_ALT && f.cause==CauseHorizontal);
+    }
     in.horizontal=1;
     in.lift=-20;
     CHECK(flight_step(&f,&in)==StopNone && f.phase==PhaseDescent);

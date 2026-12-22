@@ -124,12 +124,18 @@ assert blind and fixed and lift > .05 and out[31], (lift, out)
         subprocess.run([sys.executable,'-X','utf8','-m','sim.physics','--model','examples/rigid-body-hypothetical.json',
                         '--output',str(out),*args],cwd=ROOT,check=True,capture_output=True,timeout=45)
         return json.loads((out/'report.json').read_text(encoding='utf-8'))
-    def test_actual_main_route_and_observed_default_failure(self):
+    def test_default_five_by_three_and_half_metre_course(self):
+        with tempfile.TemporaryDirectory() as td:
+            result=self._run(Path(td),'default-course','--seconds','4')
+            self.assertEqual(result['scenario']['side'],5.)
+            self.assertEqual(result['scenario']['width'],3.5)
+
+    def test_actual_main_route_with_conservative_defaults_and_candidate(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
             original=self._run(root,'original','--seconds','50','--side','.3')
-            self.assertFalse(original['mission_done']);self.assertLess(original['completed_nodes'],4)
-            self.assertEqual(original['last_reason'],5) # under this model, default velocity gains cannot settle
+            self.assertTrue(original['mission_done']);self.assertEqual(original['completed_nodes'],4)
+            self.assertLess(original['final_return_error_m'],.15)
             candidate=self._run(root,'candidate','--seconds','50','--side','.3','--parameter-patch','examples/physics-controller-candidate.json')
             self.assertTrue(candidate['mission_done']);self.assertEqual(candidate['completed_nodes'],4)
             self.assertLess(candidate['final_return_error_m'],.15);self.assertGreater(candidate['maximum_tilt_deg'],.1)

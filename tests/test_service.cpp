@@ -26,8 +26,18 @@ static void configuration() {
     Configuration c;CHECK(c.valid());
     for(unsigned i=0;i<Configuration::Count;++i){CHECK(Configuration::index(Configuration::id(i))==int(i));ParameterInfo d;CHECK(Configuration::describe(Configuration::id(i),d));}
     CHECK(!c.set(1,std::numeric_limits<float>::quiet_NaN()));CHECK(!c.set(18,9));CHECK(!c.set(999,0));
+    float gain=0;CHECK(c.get(114,gain)&&gain==.04f);CHECK(c.get(115,gain)&&gain==.005f);
+    CHECK(!c.set(114,.05f)&&!c.set(115,.02f)&&!c.set(116,.002f));
     CHECK(c.set(67,.005f));CHECK(c.set(71,.005f));CHECK(c.set(75,.005f));CHECK(c.valid());
-    uint8_t bytes[Configuration::EncodedSize];c.encode(bytes);Configuration restored;CHECK(restored.decode(bytes));
+    uint8_t bytes[Configuration::EncodedSize];c.encode(bytes);
+    // Loading an older saved PID profile caps horizontal gains while retaining
+    // the rest of that profile, including its calibration values.
+    uint32_t oldGain;float oldValue=.2f;memcpy(&oldGain,&oldValue,sizeof(oldGain));
+    put32(bytes+Configuration::index(114)*4,oldGain);
+    oldValue=.05f;memcpy(&oldGain,&oldValue,sizeof(oldGain));
+    put32(bytes+Configuration::index(115)*4,oldGain);
+    Configuration restored;CHECK(restored.decode(bytes));
+    CHECK(restored.get(114,gain)&&gain==.04f);CHECK(restored.get(115,gain)&&gain==.01f);
     CHECK(restored.value[Configuration::index(67)]==.005f);
     put32(bytes,0x7fc00000);CHECK(!restored.decode(bytes));CHECK(restored.value[0]==.8f);
     CHECK(c.set(35,0));CHECK(!c.valid());

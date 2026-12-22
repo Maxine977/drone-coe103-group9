@@ -36,6 +36,7 @@ enum {
     RawRangeMs = 100,
     SafeLandMs = 30000,
     LimitedMs = 2000,
+    HorizontalGraceMs = 120,
     ContactTicks = 63,
     LaunchMax = 72,
     LimitedMax = 30
@@ -43,9 +44,10 @@ enum {
 
 typedef struct {
     uint32_t entered_ms, started_ms;
+    uint32_t horizontal_lost_since;
     float pad_baro;
     volatile uint8_t phase, selected, mode, cause, stop;
-    uint8_t launch_allowed, contact_ticks, transitions;
+    uint8_t launch_allowed, contact_ticks, transitions, horizontal_lost;
 } FlightSupervisor;
 
 typedef struct {
@@ -79,6 +81,7 @@ static inline void flight_stop (FlightSupervisor *f, uint32_t now, enum StopCaus
 
 static inline void flight_prepare (FlightSupervisor *f, uint32_t now) {
     f->stop = StopNone;
+    f->horizontal_lost = 0;
     enter_phase (f, now, PhaseReady, CauseNone);
 }
 
@@ -86,6 +89,7 @@ static inline void flight_start (FlightSupervisor *f, uint32_t now, uint8_t auto
                                  uint8_t blind, float baro) {
     f->started_ms = now;
     f->pad_baro = baro;
+    f->horizontal_lost = 0;
     f->mode = autonomous ? MODE_POS : f->selected;
     f->launch_allowed = !autonomous && f->mode != MODE_STAB && blind;
     enter_phase (f, now, PhaseTakeoff, CauseNone);
@@ -142,9 +146,19 @@ static inline enum StopCause flight_step (FlightSupervisor *f, const FlightInput
     }
 
     uint8_t reason = f->cause == CauseHorizontal ? CauseHorizontal : CauseNone;
-    if (!in->mission && f->mode == MODE_POS && !in->horizontal && age > 32 && in->height > .20f) {
-        f->mode = MODE_ALT;
-        reason = CauseHorizontal;
+    if (!in->mission && f->mode == MODE_POS && age > 32 && in->height > .20f) {
+        if (in->horizontal) {
+            f->horizontal_lost = 0;
+        } else if (!f->horizontal_lost) {
+            f->horizontal_lost = 1;
+            f->horizontal_lost_since = now;
+        } else if (now - f->horizontal_lost_since >= HorizontalGraceMs) {
+            f->mode = MODE_ALT;
+            f->horizontal_lost = 0;
+            reason = CauseHorizontal;
+        }
+    } else {
+        f->horizontal_lost = 0;
     }
     if (in->landing || (!in->mission && (f->mode == MODE_STAB ? in->lift <= 0 : in->lift < 0))) {
         f->launch_allowed = 0;

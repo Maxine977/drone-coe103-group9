@@ -3,8 +3,8 @@
 namespace g9 {
 MissionPlan::MissionPlan () : count (4), cruise_z (.477f), dwell_sec (2), fence (6), timeout (240) {
     waypoint[0] = Vec3 (5, 0, cruise_z);
-    waypoint[1] = Vec3 (5, 4, cruise_z);
-    waypoint[2] = Vec3 (0, 4, cruise_z);
+    waypoint[1] = Vec3 (5, 3.5f, cruise_z);
+    waypoint[2] = Vec3 (0, 3.5f, cruise_z);
     waypoint[3] = Vec3 (0, 0, cruise_z);
 }
 

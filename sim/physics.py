@@ -95,7 +95,7 @@ class Sensors:
 
 
 def run(parameters,output,*,seconds=160.,side=5.,width=None,height=.477,yaw=0.,seed=9,fault='none',fault_at=20.,patch=None,external=None,navigation_trace=False,court=None):
-    if width is None:width = 4. if side==5. else side
+    if width is None:width = 3.5 if side==5. else side
     if not .05<=width<=10:raise ValueError('Invalid Y side')
     if not 3<seconds<=600 or not .05<=side<=10 or not .12<=height<=2:raise ValueError('Scenario outside supported domain')
     if fault not in ('none','flow','range','barometer','vertical','imu','rc','battery','manual','motor'):raise ValueError('Unknown fault')
@@ -203,7 +203,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--model',type=Path,required=True);p.add_argument('--output',type=Path,required=True)
     p.add_argument('--seconds',type=float,default=160);p.add_argument('--side',type=float,default=5);p.add_argument('--height',type=float,default=.477)
     p.add_argument('--yaw-deg',type=float,default=0);p.add_argument('--seed',type=int,default=9)
-    p.add_argument('--width',type=float,help='Y side in metres (4 for the 5 m course, otherwise same as X)')
+    p.add_argument('--width',type=float,help='Y side in metres (3.5 for the 5 m course, otherwise same as X)')
     p.add_argument('--fault',default='none',choices=('none','flow','range','barometer','vertical','imu','rc','battery','manual','motor'));p.add_argument('--fault-at',type=float,default=20)
     p.add_argument('--parameter-patch',type=Path)
     p.add_argument('--court',type=Path,help='Flat floor dot and stripe scenario JSON')

@@ -133,7 +133,7 @@
             <UseExternalTool>0</UseExternalTool>
             <RunIndependent>0</RunIndependent>
             <UpdateFlashBeforeDebugging>1</UpdateFlashBeforeDebugging>
-            <Capability>0</Capability>
+            <Capability>1</Capability>
             <DriverSelection>-1</DriverSelection>
           </Flash1>
           <bUseTDR>1</bUseTDR>
@@ -184,6 +184,9 @@
             <hadXRAM>0</hadXRAM>
             <uocXRam>0</uocXRam>
             <RvdsVP>0</RvdsVP>
+            <RvdsMve>0</RvdsMve>
+            <RvdsCdeCp>0</RvdsCdeCp>
+            <nBranchProt>0</nBranchProt>
             <hadIRAM2>0</hadIRAM2>
             <hadIROM2>0</hadIROM2>
             <StupSel>8</StupSel>
@@ -249,7 +252,7 @@
               <IROM>
                 <Type>1</Type>
                 <StartAddress>0x8000000</StartAddress>
-                <Size>0xF800</Size>
+                <Size>0xf800</Size>
               </IROM>
               <XRAM>
                 <Type>0</Type>
@@ -274,7 +277,7 @@
               <OCR_RVCT4>
                 <Type>1</Type>
                 <StartAddress>0x8000000</StartAddress>
-                <Size>0xF800</Size>
+                <Size>0xf800</Size>
               </OCR_RVCT4>
               <OCR_RVCT5>
                 <Type>1</Type>
@@ -324,6 +327,7 @@
             <uThumb>0</uThumb>
             <uSurpInc>0</uSurpInc>
             <uC99>1</uC99>
+            <uGnu>0</uGnu>
             <useXO>0</useXO>
             <v6Lang>1</v6Lang>
             <v6LangP>1</v6LangP>
@@ -349,7 +353,7 @@
             <NoWarn>0</NoWarn>
             <uSurpInc>0</uSurpInc>
             <useXO>0</useXO>
-            <uClangAs>0</uClangAs>
+            <ClangAsOpt>4</ClangAsOpt>
             <VariousControls>
               <MiscControls></MiscControls>
               <Define></Define>
@@ -1022,7 +1026,112 @@
             </File>
           </Files>
         </Group>
-      <Group><GroupName>Group9 Core</GroupName><Files><File><FileName>FlightCore.cpp</FileName><FileType>8</FileType><FilePath>.\User\FlightCore.cpp</FilePath></File><File><FileName>SensorHub.c</FileName><FileType>1</FileType><FilePath>.\Hardware\SensorHub.c</FilePath></File><File><FileName>Perf.c</FileName><FileType>1</FileType><FilePath>.\System\Perf.c</FilePath></File><File><FileName>Control.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Control.cpp</FilePath></File><File><FileName>Estimation.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Estimation.cpp</FilePath></File><File><FileName>NavigationWorker.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\NavigationWorker.cpp</FilePath></File><File><FileName>DelayedAxis.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\DelayedAxis.cpp</FilePath></File><File><FileName>FlowGeometry.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\FlowGeometry.cpp</FilePath></File><File><FileName>DelayedHorizontal.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\DelayedHorizontal.cpp</FilePath></File><File><FileName>Flow.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Flow.cpp</FilePath></File><File><FileName>Math.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Math.cpp</FilePath></File><File><FileName>Mission.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Mission.cpp</FilePath></File></Files></Group><Group><GroupName>Group9 Link</GroupName><Files><File><FileName>FlightLink.cpp</FileName><FileType>8</FileType><FilePath>.\User\FlightLink.cpp</FilePath></File><File><FileName>Telemetry.cpp</FileName><FileType>8</FileType><FilePath>.\User\Telemetry.cpp</FilePath></File><File><FileName>ConfigJournal.cpp</FileName><FileType>8</FileType><FilePath>.\System\ConfigJournal.cpp</FilePath></File><File><FileName>Config.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Config.cpp</FilePath></File><File><FileName>Journal.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Journal.cpp</FilePath></File><File><FileName>Protocol.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Protocol.cpp</FilePath></File><File><FileName>Service.cpp</FileName><FileType>8</FileType><FilePath>.\User\Core\Service.cpp</FilePath></File></Files></Group></Groups>
+        <Group>
+          <GroupName>Group9 Core</GroupName>
+          <Files>
+            <File>
+              <FileName>FlightCore.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\FlightCore.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>SensorHub.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\Hardware\SensorHub.c</FilePath>
+            </File>
+            <File>
+              <FileName>Perf.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>.\System\Perf.c</FilePath>
+            </File>
+            <File>
+              <FileName>Control.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Control.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Estimation.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Estimation.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>NavigationWorker.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\NavigationWorker.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>DelayedAxis.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\DelayedAxis.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>FlowGeometry.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\FlowGeometry.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>DelayedHorizontal.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\DelayedHorizontal.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Flow.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Flow.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Math.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Math.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Mission.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Mission.cpp</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>Group9 Link</GroupName>
+          <Files>
+            <File>
+              <FileName>FlightLink.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\FlightLink.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Telemetry.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Telemetry.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>ConfigJournal.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\System\ConfigJournal.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Config.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Config.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Journal.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Journal.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Protocol.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Protocol.cpp</FilePath>
+            </File>
+            <File>
+              <FileName>Service.cpp</FileName>
+              <FileType>8</FileType>
+              <FilePath>.\User\Core\Service.cpp</FilePath>
+            </File>
+          </Files>
+        </Group>
+      </Groups>
     </Target>
   </Targets>
 

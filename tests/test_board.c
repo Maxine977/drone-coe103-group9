@@ -485,16 +485,20 @@ int main(int argc,char **argv){
             CHECK(radioSends==previous+1&&NRF24L01_TxPacket[0]==0x12);
             CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_RxAddress,5));
         }else if(previous!=radioSends){
-            CHECK(t%100<96&&NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x93);
+            CHECK(t%100>=4&&t%100<94&&NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x93);
             CHECK(!memcmp(NRF24L01_TxAddress,NRF24L01_PcAddress,5));
             ++pushed;
         }
     }
     /* A pending frame survives the RC guard slot. */
-    CHECK(pushed>=240&&pushed<=250);
+    CHECK(pushed>=200&&pushed<=230);
     queue_sample(13,402,cancel,2,FlightMillis);LinkPending=3;
     advance(10,0);CHECK(NRF24L01_TxPacket[0]==31&&NRF24L01_TxPacket[1]==0x91&&NRF24L01_TxPacket[10]==0);
     unsigned quiet=radioSends;advance(24,0);CHECK(quiet==radioSends);
+    RcRxSeen=1;LastRcReceivedMs=FlightMillis;
+    ReplyPending=1;ReplySource=3;LinkReply[0]=0x91;
+    quiet=radioSends;flight_foreground();CHECK(quiet==radioSends&&ReplyPending);
+    advance(6,0);CHECK(radioSends==quiet+1&&!ReplyPending);
     /* Instrumentation uses unsigned clock differences and only real RC input. */
     RcRxGapMax=RcApplyGapMax=0;RcRxSeen=RcSeen=1;
     LastRcReceivedMs=LastRcMs=0xfffffff0UL;FlightMillis=20;

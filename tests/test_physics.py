@@ -137,6 +137,52 @@ else:
                 subprocess.run([sys.executable, '-X', 'utf8', '-c', script, str(auto), str(worker), str(disturbance)],
                                cwd=ROOT, check=True, timeout=30)
 
+    def test_launch_with_diagonal_load(self):
+        # A sloped pad and opposite payload offsets exercise both signs.
+        # Measure the plant directly, including before optical lock.
+        script = """
+from dataclasses import replace
+import sys
+import numpy as np
+from sim.physics import Board, Sensors
+from sim.rigid_body import Parameters, RigidBody, from_euler
+
+class Pad(Board):
+    def step(self, t, values, missing):
+        if values[6] < .08:
+            values[6] = .018
+        if t > 1100 and values[6] < .14:
+            values[7] += 32
+        return super().step(t, values, missing)
+
+p = Parameters()
+offset = int(sys.argv[1]) * np.array([-.004, .004, 0.])
+p = replace(p, rotor_positions_m=np.asarray(p.rotor_positions_m)-offset,
+            imu_position_m=np.asarray(p.imu_position_m)-offset)
+plant, board, sensors = RigidBody(p), Pad(), Sensors(p, 9)
+board.configure(5, 1., width=3.5, patch={21:0})
+pwm = np.zeros(4)
+drift = 0.
+for t in range(1, 3201):
+    if t % 100 == 0:
+        board.lib.Board_Remote(0, 0, 0, 4 if t == 700 else int(t == 800))
+    plant.step(pwm, .001, 3.55)
+    if -plant.position[2] <= p.ground_clearance_m:
+        plant.q = from_euler(.016, -.025, 0.)
+    out = sensors.step(board, plant, t, 3.55)
+    if t == 1000:
+        assert board.lib.Board_Command(2) == 0
+    pwm = out[4:8]
+    if t > 1000:
+        drift = max(drift, np.linalg.norm(plant.position[:2]))
+assert out[37] and -plant.position[2] > .4, out
+assert drift < 1., drift
+"""
+        for sign in (-1, 1):
+            with self.subTest(sign=sign):
+                subprocess.run([sys.executable, '-X', 'utf8', '-c', script, str(sign)],
+                               cwd=ROOT, check=True, timeout=30)
+
     def test_physical_validation_and_wrench_signs(self):
         p=Parameters();body=RigidBody(p)
         base=np.ones(4)*2000

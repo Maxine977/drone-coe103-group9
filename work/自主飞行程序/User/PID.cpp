@@ -96,9 +96,22 @@ void PID_BeginLaunch (ControlBank *bank) {
     }
 }
 
+static const float LaunchTrimTravel = 6;
+
 void PID_EndLaunch (ControlBank *bank) {
-    for (unsigned i = RateRoll; i <= RatePitch; ++i)
-        if (bank->launch & (1U << i)) bank->axis[i].Integral = bank->trim[i];
+    for (unsigned i = RateRoll; i <= RatePitch; ++i) {
+        if (!(bank->launch & (1U << i))) continue;
+        PID_t& rate = bank->axis[i];
+        // Keep the learned torque while still off level. When returning
+        // faster than requested, shed the excess in proportion to speed.
+        float weight = 0;
+        if (bank->trim_travel >= LaunchTrimTravel && rate.Target * rate.Integral > 0) {
+            weight = .75f;
+            if (fabsf (rate.Actual) > fabsf (rate.Target) && rate.Target * rate.Actual > 0)
+                weight *= rate.Target / rate.Actual;
+        }
+        rate.Integral = bank->trim[i] + weight * (rate.Integral - bank->trim[i]);
+    }
     bank->launch = 0;
 }
 
@@ -143,7 +156,7 @@ void PID_Rates (ControlBank *bank, float gx, float gy, float gz, int16_t collect
     // on later gyro zero crossings or temporary sensor loss.
     if (bank->launch) {
         bank->trim_travel += travel;
-        if (bank->trim_travel >= 6) PID_EndLaunch (bank);
+        if (bank->trim_travel >= LaunchTrimTravel) PID_EndLaunch (bank);
     }
     PID_Update (&p[RateYaw], .002f);
     float u[4];

@@ -213,6 +213,34 @@ static void legHeadings() {
         CHECK(fabsf(wrap(m.yaw_ref-before))<.0034f);
     }
     CHECK(m.yaw_ref< -3 && m.control.body_cmd.x>0);
+
+    // Leave the first waypoint 22 cm off centre, still within its dwell
+    // radius. Do not start yaw until that error and velocity are recovered.
+    m=Mission();
+    in=MissionInput();in.valid_xy=in.valid_z=true;in.position.z=1;
+    CHECK(m.start(in));m.update(in,.008f);
+    in.position=Vec3(5.22f,0,1);
+    for(int i=0;i<500&&m.completed==0;++i)m.update(in,.008f);
+    CHECK(m.completed==1);
+    for(int i=0;i<40;++i)m.update(in,.008f);
+    CHECK(near(m.yaw_ref,0)&&m.control.world_cmd.x<0&&near(m.control.world_cmd.y,0));
+    in.position=Vec3(5,0,1);in.velocity.y=.13f;
+    m.update(in,.008f);
+    CHECK(near(m.yaw_ref,0)&&m.control.world_cmd.y<0);
+    in.velocity=Vec3();
+    for(int i=0;i<100;++i){in.yaw=m.yaw_ref;m.update(in,.008f);}
+    CHECK(m.yaw_ref>.25f);
+    in.yaw=m.yaw_ref;in.position.y=.20f;
+    m.update(in,.008f);
+    CHECK(near(m.yaw_ref,in.yaw)&&m.control.world_cmd.y<0);
+    in.yaw=pi/2; in.position=Vec3(5,0,1);in.velocity.x=.10f;
+    for(int i=0;i<30;++i)m.update(in,.008f);
+    CHECK(m.stable_sec==0&&m.control.world_cmd.y<=0);
+    in.velocity=Vec3();
+    for(int i=0;i<24;++i)m.update(in,.008f);
+    CHECK(m.stable_sec<.2f&&m.control.world_cmd.y<=0);
+    for(int i=0;i<100;++i)m.update(in,.008f);
+    CHECK(m.state==Track&&m.control.world_cmd.y>.15f);
 }
 
 static void waypointRecovery() {

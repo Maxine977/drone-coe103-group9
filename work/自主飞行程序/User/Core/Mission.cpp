@@ -105,19 +105,20 @@ void Mission::fault (FaultReason why) {
 }
 
 bool Mission::arrived (const MissionInput& in) const {
+    float vx = in.velocity.x, vy = in.velocity.y;
     return planar_distance (in.position, target) <= plan.arrival_radius &&
-           Vec3 (in.velocity.x, in.velocity.y, 0).norm () < plan.arrival_speed &&
+           vx * vx + vy * vy < plan.arrival_speed * plan.arrival_speed &&
            fabsf (target.z - in.position.z) <= .1f && fabsf (in.velocity.z) <= .08f;
 }
 
 bool Mission::in_path (const Vec3& p) const {
     Vec3 d = Vec3 (target.x - leg_src.x, target.y - leg_src.y, 0);
-    float length = d.norm ();
-    if (length < .001f) return false; // co-located return uses the endpoint circle
+    float length2 = d.x * d.x + d.y * d.y;
+    if (length2 < .001f * .001f) return false; // co-located return uses the endpoint circle
     float rx = p.x - leg_src.x, ry = p.y - leg_src.y;
-    float along = (rx * d.x + ry * d.y) / length;
-    float cross = fabsf (rx * d.y - ry * d.x) / length;
-    return along >= 0 && along <= length && cross <= .5f;
+    float along = rx * d.x + ry * d.y;
+    float cross = rx * d.y - ry * d.x;
+    return along >= 0 && along <= length2 && cross * cross <= .25f * length2;
 }
 
 void Mission::descend (const MissionInput& in, float dt) {
@@ -263,9 +264,10 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     // Use the same recovery circle on entry, during dwell and on exit.
     // Tightening arrival confirmation must not cut a hole at a corner.
     const float recovery = fmaxf (.5f, plan.arrival_radius);
-    if (state != Takeoff && planar_distance (in.position, target) > recovery &&
-        (state == Dwell || (planar_distance (in.position, leg_src) > recovery &&
-                            !in_path (in.position))))
+    const float offset = planar_distance (in.position, leg_src);
+    if (turning ? offset > recovery :
+        state != Takeoff && planar_distance (in.position, target) > recovery &&
+        (state == Dwell || (offset > recovery && !in_path (in.position))))
         return fault (Envelope);
     // Use the standard position response through launch and the first leg.
     // Enable stronger recovery only after a completed waypoint.
@@ -274,15 +276,24 @@ void Mission::update (const MissionInput& in, float dt, bool can_steer) {
     // allowing progress, with the angle loop at most 7 degrees ahead.
     if (turning) {
         if (state_sec > 12) return fault (Timeout);
-        float error = wrap (leg_yaw - in.yaw);
-        // Leave margin below the 30 deg/s velocity integrator gate.
-        float step = dt * (pi / 7.5f);
-        float next = yaw_ref + clamp (wrap (leg_yaw - yaw_ref), -step, step);
-        const float lead = 7 * pi / 180;
-        yaw_ref = wrap (in.yaw + clamp (wrap (next - in.yaw), -lead, lead));
-        stable_sec = fabsf (error) <= 4 * pi / 180 ? stable_sec + dt : 0;
+        float vx = in.velocity.x, vy = in.velocity.y;
+        bool settled = offset <= .12f && vx * vx + vy * vy < .08f * .08f;
+        bool aligned = false;
+        if (settled) {
+            // Leave margin below the 30 deg/s velocity integrator gate.
+            float step = dt * (pi / 7.5f);
+            float remaining = wrap (leg_yaw - yaw_ref);
+            float next = yaw_ref + clamp (remaining, -step, step);
+            const float lead = 7 * pi / 180;
+            float ahead = wrap (next - in.yaw);
+            yaw_ref = wrap (in.yaw + clamp (ahead, -lead, lead));
+            aligned = fabsf (remaining) <= step && fabsf (ahead) <= 4 * pi / 180;
+        } else {
+            // Stop asking for rotation while the position loop re-centres.
+            yaw_ref = in.yaw;
+        }
+        stable_sec = aligned ? stable_sec + dt : 0;
         if (stable_sec < .2f) {
-            if (planar_distance (in.position, leg_src) > recovery) return fault (Envelope);
             Vec3 anchor = leg_src;
             if (!index) anchor.z = plan.cruise_z;
             if (!control.update (in.position, anchor, in.yaw, dt, &in.velocity, 0, false, response))
